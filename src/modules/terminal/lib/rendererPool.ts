@@ -334,7 +334,7 @@ function createSlot(): Slot {
       if (event.type === "keydown") bridge.writeToPty("\x1b\r");
       return false;
     }
-    if (isTerminalCopy(event)) {
+    if (isTerminalCopy(event, slot.term.hasSelection())) {
       if (event.type === "keydown" && slot.term.hasSelection()) {
         const sel = slot.term.getSelection();
         if (sel) void writeTerminalClipboard(sel);
@@ -1110,13 +1110,13 @@ const IS_MAC =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad/.test(navigator.userAgent);
 
-function isTerminalCopy(e: KeyboardEvent): boolean {
+function isTerminalCopy(e: KeyboardEvent, hasSelection: boolean): boolean {
   return (
     !IS_MAC &&
     e.ctrlKey &&
-    e.shiftKey &&
     !e.altKey &&
     !e.metaKey &&
+    (e.shiftKey || hasSelection) &&
     (e.code === "KeyC" || e.key === "c" || e.key === "C")
   );
 }
