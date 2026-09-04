@@ -1348,10 +1348,12 @@ export default function App() {
       if (focus && useSpaces.getState().activeId !== spaceId) {
         useSpaces.getState().setActive(spaceId);
       }
-      const id = openFileTab(path, true, {
-        spaceId,
-        activate: focus,
-      });
+      const id = isMarkdownPath(path)
+        ? newMarkdownTab(path)
+        : openFileTab(path, false, {
+            spaceId,
+            activate: focus,
+          });
       const editor = editorRefs.current.get(id);
       if (line !== undefined) {
         if (editor) editor.gotoLine(line, { focus });
@@ -1362,7 +1364,7 @@ export default function App() {
       }
       return id;
     },
-    [openFileTab],
+    [openFileTab, newMarkdownTab],
   );
 
   useControlBridge({

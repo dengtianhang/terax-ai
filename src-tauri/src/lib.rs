@@ -332,6 +332,9 @@ pub fn run() {
     }
 
     let launch = parse_launch_target();
+    if !launch.files.is_empty() && control::try_forward_open(&launch.files) {
+        return;
+    }
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
     let control_state = control::ControlState::default();
@@ -373,6 +376,9 @@ pub fn run() {
                 let window = main.clone();
                 let app_handle = _app.handle().clone();
                 main.on_window_event(move |event| {
+                    if matches!(event, WindowEvent::Focused(true)) {
+                        control_for_setup.mark_active();
+                    }
                     if !matches!(event, WindowEvent::Resized { .. } | WindowEvent::Moved { .. } | WindowEvent::CloseRequested { .. }) {
                         return;
                     }

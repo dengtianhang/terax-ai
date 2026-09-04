@@ -280,7 +280,7 @@ fn load_endpoint() -> Result<ControlDescriptor, CliError> {
         ),
         (None, None) => {
             let path = dirs::cache_dir()
-                .map(|dir| dir.join("terax").join("control.json"))
+                .map(|dir| dir.join("terax").join("active.json"))
                 .ok_or_else(|| {
                     CliError::new(
                         "app_unavailable",

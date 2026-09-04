@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 use terax_control_protocol::{
     ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
     OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_IDENTIFY, METHOD_OPEN,
@@ -32,6 +32,7 @@ struct RuntimeInfo {
     address: String,
     token: String,
     descriptor_path: PathBuf,
+    active_path: PathBuf,
     cli_path: Option<PathBuf>,
     launcher_dir: Option<PathBuf>,
 }
@@ -91,15 +92,73 @@ impl ControlState {
         self.0.frontend_ready.store(false, Ordering::Release);
         if let Some(runtime) = self.0.runtime.get() {
             remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
+            if remove_active_descriptor(&runtime.active_path, &runtime.token) {
+                promote_fallback_instance(&runtime.active_path, &runtime.token);
+            }
             if let Some(dir) = &runtime.launcher_dir {
                 remove_launcher_dir(dir);
             }
         }
     }
 
+    pub fn mark_active(&self) {
+        let Some(runtime) = self.0.runtime.get() else { return; };
+        let descriptor = ControlDescriptor {
+            protocol: PROTOCOL_VERSION,
+            address: runtime.address.clone(),
+            token: runtime.token.clone(),
+            pid: std::process::id(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        if let Err(error) = write_descriptor(&runtime.active_path, &descriptor) {
+            log::warn!("could not update active Terax instance: {error}");
+        }
+    }
+
     fn release_connection(&self) {
         self.0.active_connections.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+pub fn try_forward_open(paths: &[String]) -> bool {
+    if paths.is_empty() { return false; }
+    let Ok((_, active)) = descriptor_paths() else { return false; };
+    let root = active.parent().map(Path::to_path_buf);
+    let mut descriptor_paths = vec![active.clone()];
+    if let Some(root) = &root { descriptor_paths.push(root.join("control.json")); }
+    if let Some(root) = root.map(|path| path.join("instances")) {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            descriptor_paths.extend(entries.flatten().map(|entry| entry.path()));
+        }
+    }
+    for descriptor_path in descriptor_paths {
+        let Ok(bytes) = std::fs::read(&descriptor_path) else { continue; };
+        let Ok(descriptor) = serde_json::from_slice::<ControlDescriptor>(&bytes) else { continue; };
+        let Ok(address) = descriptor.address.parse() else { continue; };
+        let mut success = true;
+        for (index, path) in paths.iter().enumerate() {
+            let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(800)) else { success = false; break; };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let request = ControlRequest {
+                protocol: PROTOCOL_VERSION,
+                id: format!("launch-{}-{index}", std::process::id()),
+                token: descriptor.token.clone(),
+                method: METHOD_OPEN.to_string(),
+                params: serde_json::to_value(OpenParams { path: path.clone(), line: None, column: None, focus: true }).unwrap_or(Value::Null),
+                caller: Default::default(),
+            };
+            let Ok(mut bytes) = serde_json::to_vec(&request) else { success = false; break; };
+            bytes.push(b'\n');
+            if stream.write_all(&bytes).is_err() { success = false; break; }
+            let mut response = Vec::new();
+            if BufReader::new(stream).read_until(b'\n', &mut response).is_err() { success = false; break; }
+            let Ok(response) = serde_json::from_slice::<ControlResponse>(&response) else { success = false; break; };
+            if !response.ok { success = false; break; }
+        }
+        if success { return true; }
+    }
+    false
 }
 
 pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
@@ -113,7 +172,7 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         .map_err(|error| format!("read local control address: {error}"))?
         .to_string();
     let token = generate_token()?;
-    let descriptor_path = descriptor_path()?;
+    let (descriptor_path, active_path) = descriptor_paths()?;
     sweep_stale_launcher_dirs(&descriptor_path);
     let cli_path = find_bundled_cli();
     let launcher_dir = cli_path.as_deref().and_then(|cli_path| {
@@ -140,10 +199,13 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         return Err(error);
     }
 
+    write_descriptor(&active_path, &descriptor)?;
+
     if let Err(runtime) = state.0.runtime.set(RuntimeInfo {
         address,
         token,
         descriptor_path,
+        active_path,
         cli_path: cli_path.clone(),
         launcher_dir,
     }) {
@@ -371,18 +433,9 @@ fn route_request(
 
 fn validate_open_params(
     params: OpenParams,
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
 ) -> Result<OpenParams, (&'static str, String)> {
     let (mut params, canonical) = normalize_open_target(params)?;
-    let registry = app
-        .try_state::<workspace::WorkspaceRegistry>()
-        .ok_or_else(|| {
-            (
-                "internal_error",
-                "workspace registry is unavailable".to_string(),
-            )
-        })?;
-    require_authorized_open_target(&registry, &canonical)?;
     params.path = fs::to_canon(canonical);
     Ok(params)
 }
@@ -578,31 +631,29 @@ fn descriptor_path() -> Result<PathBuf, String> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("secure control directory {}: {error}", dir.display()))?;
     }
-    Ok(dir.join("control.json"))
+    Ok(dir.join("instances").join(format!("{}.json", std::process::id())))
+}
+
+fn descriptor_paths() -> Result<(PathBuf, PathBuf), String> {
+    let instance = descriptor_path()?;
+    let instances = instance.parent().ok_or_else(|| "control descriptor path has no parent".to_string())?.to_path_buf();
+    std::fs::create_dir_all(&instances).map_err(|error| format!("create instance descriptor directory: {error}"))?;
+    let root = instances.parent().ok_or_else(|| "control instance directory has no parent".to_string())?.to_path_buf();
+    Ok((instance, root.join("active.json")))
 }
 
 fn write_descriptor(path: &Path, descriptor: &ControlDescriptor) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| "control descriptor path has no parent".to_string())?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("create control descriptor: {error}"))?;
+    let parent = path.parent().ok_or_else(|| "control descriptor path has no parent".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| format!("create control descriptor directory: {error}"))?;
+    let mut bytes = serde_json::to_vec(descriptor).map_err(|error| format!("serialize control descriptor: {error}"))?;
+    bytes.push(b'\n');
+    std::fs::write(path, bytes).map_err(|error| format!("publish control descriptor: {error}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        temp.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("secure control descriptor: {error}"))?;
     }
-    serde_json::to_writer(&mut temp, descriptor)
-        .map_err(|error| format!("serialize control descriptor: {error}"))?;
-    temp.write_all(b"\n")
-        .map_err(|error| format!("write control descriptor: {error}"))?;
-    temp.as_file()
-        .sync_all()
-        .map_err(|error| format!("sync control descriptor: {error}"))?;
-    temp.persist(path)
-        .map_err(|error| format!("publish control descriptor: {}", error.error))?;
     Ok(())
 }
 
@@ -615,6 +666,29 @@ fn remove_own_descriptor(path: &Path, token: &str) {
         let _ = std::fs::remove_file(path);
     }
 }
+
+fn remove_active_descriptor(path: &Path, token: &str) -> bool {
+    let owned = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ControlDescriptor>(&bytes).ok())
+        .is_some_and(|descriptor| constant_time_eq(descriptor.token.as_bytes(), token.as_bytes()));
+    if owned {
+        let _ = std::fs::remove_file(path);
+    }
+    owned
+}
+
+fn promote_fallback_instance(active_path: &Path, own_token: &str) {
+    let Some(instances) = active_path.parent().map(|root| root.join("instances")) else { return; };
+    let Ok(entries) = std::fs::read_dir(instances) else { return; };
+    for entry in entries.flatten() {
+        let Ok(bytes) = std::fs::read(entry.path()) else { continue; };
+        let Ok(descriptor) = serde_json::from_slice::<ControlDescriptor>(&bytes) else { continue; };
+        if descriptor.token == own_token || !process_is_alive(descriptor.pid) { continue; }
+        if write_descriptor(active_path, &descriptor).is_ok() { break; }
+    }
+}
+
 
 fn find_bundled_cli() -> Option<PathBuf> {
     let filename = if cfg!(windows) {
@@ -876,6 +950,7 @@ mod tests {
                 address: "127.0.0.1:4312".into(),
                 token: "a".repeat(64),
                 descriptor_path: PathBuf::from("unused-control.json"),
+                active_path: PathBuf::from("unused-active.json"),
                 cli_path: None,
                 launcher_dir: None,
             })

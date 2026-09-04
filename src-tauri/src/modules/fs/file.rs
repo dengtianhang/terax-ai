@@ -12,6 +12,8 @@ const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
 const FORCE_MAX_READ_BYTES: u64 = 50 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+const SHARING_RETRY_COUNT: usize = 5;
+const SHARING_RETRY_DELAY_MS: u64 = 40;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -64,8 +66,33 @@ pub async fn fs_read_file(
     read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
 }
 
+fn retry_sharing_violation<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for attempt in 0..=SHARING_RETRY_COUNT {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_sharing_violation(&error) && attempt < SHARING_RETRY_COUNT => {
+                std::thread::sleep(std::time::Duration::from_millis(SHARING_RETRY_DELAY_MS));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!()
+}
+
+fn is_sharing_violation(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        error.raw_os_error() == Some(32)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
-    let meta = std::fs::metadata(p).map_err(|e| {
+    let meta = retry_sharing_violation(|| std::fs::metadata(p)).map_err(|e| {
         log::debug!("fs_read_file stat({}) failed: {e}", p.display());
         e.to_string()
     })?;
@@ -80,7 +107,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::TooLarge { size, limit });
     }
 
-    let bytes = std::fs::read(p).map_err(|e| {
+    let bytes = retry_sharing_violation(|| std::fs::read(p)).map_err(|e| {
         log::debug!("fs_read_file read({}) failed: {e}", p.display());
         e.to_string()
     })?;
