@@ -185,6 +185,14 @@ function bgActive(
   return prefs.backgroundKind === "image" && !!prefs.backgroundImageId;
 }
 
+function terminalContrastRatio(
+  prefs: ReturnType<typeof usePreferencesStore.getState>,
+): number {
+  return !document.documentElement.classList.contains("dark") || bgActive(prefs)
+    ? MCR_BG_ACTIVE
+    : MCR_BG_INACTIVE;
+}
+
 function termOptions() {
   const prefs = usePreferencesStore.getState();
   const font = configuredFont ?? {
@@ -203,12 +211,14 @@ function termOptions() {
     cursorInactiveStyle: "outline" as const,
     scrollback: prefs.terminalScrollback,
     allowProposedApi: true,
-    minimumContrastRatio: bgActive(prefs) ? MCR_BG_ACTIVE : MCR_BG_INACTIVE,
+    minimumContrastRatio: terminalContrastRatio(prefs),
   };
 }
 
 export function applyBackgroundActive(active: boolean): void {
-  const value = active ? MCR_BG_ACTIVE : MCR_BG_INACTIVE;
+  const value = !document.documentElement.classList.contains("dark") || active
+    ? MCR_BG_ACTIVE
+    : MCR_BG_INACTIVE;
   for (const slot of slots) {
     if (slot.term.options.minimumContrastRatio === value) continue;
     slot.term.options.minimumContrastRatio = value;
@@ -996,8 +1006,10 @@ export function applyScrollback(value: number): void {
 
 export function applyTheme(): void {
   const theme = buildTerminalTheme();
+  const contrastRatio = terminalContrastRatio(usePreferencesStore.getState());
   for (const slot of slots) {
     slot.term.options.theme = theme;
+    slot.term.options.minimumContrastRatio = contrastRatio;
   }
 }
 
