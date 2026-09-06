@@ -1493,6 +1493,7 @@ export default function App() {
                           sourceControl={sourceControl}
                           onOpenDiff={openGitDiffTab}
                           onOpenGitGraph={openGitGraphFromContext}
+                          onSelectRepository={handleOpenRepositoryInSourceControl}
                           onOpenFile={handleOpenFile}
                           onNavigateToPath={cdInNewTab}
                           repositoryTarget={sourceControlRepositoryTarget}

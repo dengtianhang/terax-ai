@@ -197,4 +197,5 @@ Long-form contributor guides live under `docs/`. These guides elaborate on `TERA
 - `docs/architecture/security-model.md` - consolidated security model and boundaries
 - `docs/architecture/ai-subsystem.md` - AI stack, sessions, tools, adding a provider
 - `docs/architecture/terminal-renderer-pool.md` - renderer pool and DormantRing invariants
+- `docs/architecture/terminal-reimplementation.md` - Terminal 2 重构目标、边界、约束和实施阶段
 - `docs/contributing/testing.md` - testing contract and core-subsystem invariants

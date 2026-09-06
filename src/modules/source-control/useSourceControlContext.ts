@@ -80,7 +80,11 @@ export function useSourceControlContext({
     sidebarView,
     target: repositoryTarget,
   });
-  const sourceControl = useSourceControl(sourceControlPath, true);
+  const sourceControl = useSourceControl(
+    sourceControlPath,
+    true,
+    explorerRoot ?? sourceControlPath,
+  );
 
   const toggleSourceControl = useCallback(() => {
     cycleSidebarView("source-control");

@@ -4,6 +4,7 @@ use crate::modules::git::operations;
 use crate::modules::git::types::{
     DiscardEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitLogEntry, GitPanelSnapshot, GitPushResult,
+    GitRepositoriesSnapshot,
     GitRepoInfo, GitStatusSnapshot,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
@@ -47,6 +48,17 @@ pub async fn git_panel_snapshot(
     .await
 }
 
+#[tauri::command]
+pub async fn git_repositories_snapshot(
+    cwd: String,
+    workspace: Option<WorkspaceEnv>,
+    app: AppHandle,
+) -> Result<GitRepositoriesSnapshot, String> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    blocking(app, move |r| {
+        operations::repositories_snapshot(r, &cwd, &workspace).map_err(Into::into)
+    }).await
+}
 #[tauri::command]
 pub async fn git_status(
     repo_root: String,

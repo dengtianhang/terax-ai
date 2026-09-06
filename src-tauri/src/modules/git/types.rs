@@ -48,6 +48,18 @@ pub struct GitPanelSnapshot {
     pub repo: Option<GitRepoInfo>,
     pub status: Option<GitStatusSnapshot>,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepositorySnapshot {
+    pub repo: GitRepoInfo,
+    pub status: GitStatusSnapshot,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepositoriesSnapshot {
+    pub repositories: Vec<GitRepositorySnapshot>,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

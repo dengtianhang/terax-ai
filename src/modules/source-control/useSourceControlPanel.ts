@@ -17,6 +17,7 @@ import {
   workingDiffKey,
 } from "@/modules/editor/lib/diffCache";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useI18n } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SourceControlSummary } from "./useSourceControl";
 
@@ -370,6 +371,7 @@ export function useSourceControlPanel(
       }) => void)
     | null,
 ): SourceControlPanelState {
+  const { tt } = useI18n();
   const selectedModelId = useChatStore((state) => state.selectedModelId);
   const agentStatus = useChatStore((state) => state.agentMeta.status);
   const hasApiKeyForSelected = useChatStore((state) => {
@@ -475,28 +477,28 @@ export function useSourceControlPanel(
   const anyActionBusy = localActionBusy !== null || summary.busyAction !== null;
   const aiUnavailableReason = useMemo(() => {
     if (stagedEntries.length === 0) {
-      return "Stage changes to generate a commit message";
+      return tt("Stage changes to generate a commit message");
     }
     if (!hasApiKeyForSelected) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     if (selectedModel.id === "lmstudio-local" && !lmstudioModelId.trim()) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     if (selectedModel.id === "mlx-local" && !mlxModelId.trim()) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     if (selectedModel.id === "ollama-local" && !ollamaModelId.trim()) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     if (
       selectedModel.id === "openai-compatible-custom" &&
       (!openaiCompatibleBaseURL.trim() || !openaiCompatibleModelId.trim())
     ) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     if (selectedModel.id === "openrouter-custom" && !openrouterModelId.trim()) {
-      return "Connect an AI provider to generate commit messages";
+      return tt("Connect an AI provider to generate commit messages");
     }
     return null;
   }, [
@@ -515,23 +517,23 @@ export function useSourceControlPanel(
   const generateCommitMessageHint = aiUnavailableReason
     ? aiUnavailableReason
     : aiBusy
-      ? "Wait for the current AI action to finish"
-      : "Generate commit message";
+      ? tt("Wait for the current AI action to finish")
+      : tt("Generate commit message");
   const pushHint = useMemo(() => {
     if (!status) return null;
     if (!status.upstream) {
-      return "Configure or publish this branch in the terminal to enable push in this iteration.";
+      return tt("Configure or publish this branch in the terminal to enable push in this iteration.");
     }
     if (status.behind > 0) {
-      return "Pull remote changes before pushing local commits.";
+      return tt("Pull remote changes before pushing local commits.");
     }
     if (status.ahead === 0) {
-      return `No local commits to push to ${status.upstream}.`;
+      return tt("No local commits to push to {upstream}.").replace("{upstream}", status.upstream);
     }
-    return `Pushes to ${status.upstream}.`;
+    return tt("Pushes to {upstream}.").replace("{upstream}", status.upstream);
   }, [status]);
-  const stagedEmptyText = "No staged changes";
-  const unstagedEmptyText = "No unstaged changes";
+  const stagedEmptyText = tt("No staged changes");
+  const unstagedEmptyText = tt("No unstaged changes");
 
   const cancelReconcile = useCallback(() => {
     if (reconcileTimerRef.current) {
@@ -599,7 +601,7 @@ export function useSourceControlPanel(
       return;
     }
     if (!summary.repo || !summary.status) {
-      if (summary.isLoading) {
+      if (summary.isLoading && (!repo || !status)) {
         setPanelState("loading");
       }
       return;
@@ -858,7 +860,7 @@ export function useSourceControlPanel(
   const generateCommitMessage = useCallback(async () => {
     if (!repo || stagedEntries.length === 0) return;
     if (aiBusy) {
-      setActionError("Wait for the current AI action to finish");
+      setActionError(tt("Wait for the current AI action to finish"));
       return;
     }
     if (aiUnavailableReason) {

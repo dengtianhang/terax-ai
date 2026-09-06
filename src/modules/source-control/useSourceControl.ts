@@ -1,6 +1,7 @@
 import {
   native,
   type GitRepoInfo,
+  type GitRepositoriesSnapshot,
   type GitStatusSnapshot,
 } from "@/modules/ai/lib/native";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
@@ -30,6 +31,7 @@ export type SourceControlSummary = {
   contextPath: string | null;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
+  repositories: GitRepositoriesSnapshot["repositories"];
   changedCount: number;
   upstream: string | null;
   ahead: number;
@@ -62,6 +64,7 @@ type SourceControlSummaryState = {
   contextPath: string | null;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
+  repositories: GitRepositoriesSnapshot["repositories"];
   hasRepo: boolean;
   isLoading: boolean;
   localError: string | null;
@@ -121,16 +124,16 @@ export function repositoryContainsContext(
 
 export function beginSourceControlRefresh<
   T extends RefreshableSourceControlState,
->(current: T, contextPath: string, reuseCurrentRepository: boolean): T {
+>(current: T, contextPath: string, _reuseCurrentRepository: boolean): T {
   return {
     ...current,
     contextPath,
-    repo: reuseCurrentRepository ? current.repo : null,
-    status: reuseCurrentRepository ? current.status : null,
-    hasRepo: reuseCurrentRepository ? current.hasRepo : false,
+    repo: current.repo,
+    status: current.status,
+    hasRepo: current.hasRepo,
     isLoading: true,
     localError: null,
-    lastRemoteError: reuseCurrentRepository ? current.lastRemoteError : null,
+    lastRemoteError: current.lastRemoteError,
   };
 }
 
@@ -216,6 +219,7 @@ function touchAutoFetch(map: Map<string, number>, key: string): void {
 export function useSourceControl(
   contextPath: string | null,
   enabled: boolean = true,
+  discoveryPath: string | null = contextPath,
 ): SourceControlSummary {
   const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
   const workspaceKey = workspaceScopeKey(workspaceEnv);
@@ -223,6 +227,7 @@ export function useSourceControl(
     contextPath: null,
     repo: null,
     status: null,
+    repositories: [],
     hasRepo: false,
     isLoading: false,
     localError: null,
@@ -258,6 +263,7 @@ export function useSourceControl(
       contextPath: null,
       repo: null,
       status: null,
+      repositories: [],
       hasRepo: false,
       isLoading: false,
       localError: null,
@@ -298,6 +304,7 @@ export function useSourceControl(
           contextPath: null,
           repo: null,
           status: null,
+          repositories: [],
           hasRepo: false,
           isLoading: false,
           localError: null,
@@ -317,8 +324,20 @@ export function useSourceControl(
       );
 
       try {
+        let discoveredRepositories: GitRepositoriesSnapshot["repositories"] = [];
+        try {
+          discoveredRepositories = (await native.gitRepositoriesSnapshot(discoveryPath ?? contextPath)).repositories;
+        } catch {
+          discoveredRepositories = [];
+        }
+        if (!isCurrentRequest()) return;
         let repo: GitRepoInfo | null;
         let status: GitStatusSnapshot | null;
+        const orderedRepositories = [...discoveredRepositories].sort((left, right) => {
+          const leftMatches = repositoryContainsContext(left.repo.repoRoot, contextPath);
+          const rightMatches = repositoryContainsContext(right.repo.repoRoot, contextPath);
+          return Number(rightMatches) - Number(leftMatches);
+        });
 
         if (reusableRoot) {
           try {
@@ -336,7 +355,7 @@ export function useSourceControl(
           } catch {
             const snapshot = await native.gitPanelSnapshot(contextPath);
             if (!isCurrentRequest()) return;
-            if (!snapshot.repo) {
+            if (!snapshot.repo && discoveredRepositories.length === 0) {
               setState((current) => ({
                 ...current,
                 repo: null,
@@ -347,13 +366,13 @@ export function useSourceControl(
               }));
               return;
             }
-            repo = snapshot.repo;
-            status = snapshot.status ?? null;
+            repo = snapshot.repo ?? discoveredRepositories.find((entry) => repositoryContainsContext(entry.repo.repoRoot, contextPath))?.repo ?? discoveredRepositories[0]?.repo ?? null;
+            status = snapshot.status ?? discoveredRepositories.find((entry) => repositoryContainsContext(entry.repo.repoRoot, contextPath))?.status ?? discoveredRepositories[0]?.status ?? null;
           }
         } else {
           const snapshot = await native.gitPanelSnapshot(contextPath);
           if (!isCurrentRequest()) return;
-          if (!snapshot.repo) {
+          if (!snapshot.repo && discoveredRepositories.length === 0) {
             setState((current) => ({
               ...current,
               repo: null,
@@ -364,8 +383,8 @@ export function useSourceControl(
             }));
             return;
           }
-          repo = snapshot.repo;
-          status = snapshot.status ?? null;
+            repo = snapshot.repo ?? discoveredRepositories.find((entry) => repositoryContainsContext(entry.repo.repoRoot, contextPath))?.repo ?? discoveredRepositories[0]?.repo ?? null;
+            status = snapshot.status ?? discoveredRepositories.find((entry) => repositoryContainsContext(entry.repo.repoRoot, contextPath))?.status ?? discoveredRepositories[0]?.status ?? null;
         }
 
         if (!repo) {
@@ -407,6 +426,7 @@ export function useSourceControl(
           ...current,
           repo,
           status,
+          repositories: orderedRepositories.length > 0 ? orderedRepositories : (repo && status ? [{ repo, status }] : []),
           hasRepo: true,
           isLoading: false,
           localError: null,
@@ -428,7 +448,7 @@ export function useSourceControl(
         }
       }
     },
-    [contextKey, contextPath],
+    [contextKey, contextPath, discoveryPath],
   );
 
   const refresh = useCallback(
@@ -512,6 +532,7 @@ export function useSourceControl(
         contextPath: null,
         repo: null,
         status: null,
+      repositories: [],
         hasRepo: false,
         isLoading: false,
         localError: null,
@@ -576,6 +597,7 @@ export function useSourceControl(
       contextPath: state.contextPath,
       repo: state.repo,
       status: state.status,
+      repositories: state.repositories,
       changedCount: state.status?.changedFiles.length ?? 0,
       upstream: state.status?.upstream ?? state.repo?.upstream ?? null,
       ahead: state.status?.ahead ?? 0,
