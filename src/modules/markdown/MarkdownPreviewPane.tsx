@@ -1,6 +1,7 @@
 import { MarkdownCode } from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
 import { currentWorkspaceEnv } from "@/modules/workspace";
+import { listenFsChanged, parentDir, watchAdd, watchRemove } from "@/modules/explorer/lib/watch";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
@@ -228,7 +229,7 @@ function MarkdownImage({
       return next;
     });
   }, []);
-  useEffect(() => {
+  const reload = useCallback(() => {
     let cancelled = false;
     setStatus({ kind: "loading" });
     invoke<ReadResult>("fs_read_file", {
@@ -249,6 +250,21 @@ function MarkdownImage({
       cancelled = true;
     };
   }, [path]);
+  useEffect(() => reload(), [reload]);
+  useEffect(() => {
+    const directory = parentDir(path);
+    const normalizedPath = path.replace(/\\/g, "/").toLowerCase();
+    watchAdd([directory]);
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void listenFsChanged((paths) => {
+      if (alive && paths.some((changed) => changed.replace(/\\/g, "/").toLowerCase() === normalizedPath)) reload();
+    }).then((cleanup) => {
+      if (alive) unlisten = cleanup;
+      else cleanup();
+    });
+    return () => { alive = false; unlisten?.(); watchRemove([directory]); };
+  }, [path, reload]);
   useEffect(() => {
     if (status.kind !== "ready") {
       setRenderedContent("");

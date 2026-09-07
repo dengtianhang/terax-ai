@@ -5,7 +5,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
-import { redo, undo } from "@codemirror/commands";
+import { history, historyField, redo, undo } from "@codemirror/commands";
 import {
   findNext,
   findPrevious,
@@ -97,6 +97,12 @@ type Props = {
 // parse tree and a didOpen of that size cost far more than they give.
 const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
 
+const markdownEditorStates = new Map<string, { content: string; json: unknown }>();
+function markdownStateKey(path: string): string {
+  return path.replace(/[\\]/g, "/").toLowerCase();
+}
+
+
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -127,6 +133,10 @@ export const EditorPane = memo(
     const adoptDiskTextRef = useRef(adoptDiskText);
     adoptDiskTextRef.current = adoptDiskText;
     const cmRef = useRef<ReactCodeMirrorRef>(null);
+    const isMarkdown = /\.(?:md|markdown)$/i.test(path);
+    const cachedMarkdownState = isMarkdown
+      ? markdownEditorStates.get(markdownStateKey(path))
+      : undefined;
     const themeExt = useEditorThemeExt();
     const vimMode = usePreferencesStore((s) => s.vimMode);
     const wordWrapColumn = usePreferencesStore((s) =>
@@ -420,6 +430,9 @@ export const EditorPane = memo(
           close: () => onCloseRef.current?.(),
         })),
         ...buildSharedExtensions(),
+        ...(isMarkdown
+          ? [history({ newGroupDelay: 0, joinToEvent: () => false })]
+          : []),
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
         lspCompartment.of([]),
@@ -796,6 +809,23 @@ export const EditorPane = memo(
     return (
       <div className="flex h-full min-h-0 flex-col zoom-exempt">
         <CodeMirror
+          initialState={cachedMarkdownState?.content === doc.content ? { json: cachedMarkdownState.json, fields: { history: historyField } } : undefined}
+          onCreateEditor={(_view, state) => {
+            if (isMarkdown) {
+              markdownEditorStates.set(markdownStateKey(path), {
+                content: state.doc.toString(),
+                json: state.toJSON({ history: historyField }),
+              });
+            }
+          }}
+          onUpdate={(update) => {
+            if (isMarkdown && update.docChanged) {
+              markdownEditorStates.set(markdownStateKey(path), {
+                content: update.state.doc.toString(),
+                json: update.state.toJSON({ history: historyField }),
+              });
+            }
+          }}
           ref={cmRef}
           value={doc.content}
           onChange={onChange}
@@ -813,6 +843,7 @@ export const EditorPane = memo(
             highlightActiveLine: true,
             highlightSelectionMatches: true,
             searchKeymap: true,
+            history: !isMarkdown,
           }}
         />
       </div>
