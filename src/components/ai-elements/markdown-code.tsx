@@ -2,7 +2,7 @@
 
 import { isValidElement, type ReactNode } from "react";
 
-import { ChatCodeBlock } from "./chat-code";
+import { ChatCodeBlock, StaticCodeBlock } from "./chat-code";
 
 export function markdownCodeText(children?: ReactNode): string {
   if (children == null || typeof children === "boolean") return "";
@@ -46,3 +46,13 @@ export function MarkdownCode({
   const code = markdownCodeText(children).replace(/\n$/, "");
   return <ChatCodeBlock code={code} lang={match[1] ?? null} />;
 }
+
+export function MarkdownCodeBlock({ className, children }: { className?: string; children?: ReactNode }) {
+  const code = markdownCodeText(children).replace(/\n$/, "");
+  return <StaticCodeBlock code={code} lang={className?.match(/language-(\w+)/)?.[1] ?? null} />;
+}
+
+export function MarkdownInlineCode({ children, ...rest }: { children?: ReactNode }) {
+  return <code className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground" {...rest}>{children}</code>;
+}
+

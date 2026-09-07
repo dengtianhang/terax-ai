@@ -1,5 +1,7 @@
-import { MarkdownCode } from "@/components/ai-elements/markdown-code";
+import { MarkdownCodeBlock, MarkdownInlineCode } from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
+import { copyToClipboard } from "@/modules/explorer/lib/contextActions";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { listenFsChanged, parentDir, watchAdd, watchRemove } from "@/modules/explorer/lib/watch";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
@@ -105,6 +107,21 @@ function resolveMarkdownImagePath(source: string, markdownPath: string) {
     ? `${separator}${resolved.join(separator)}`
     : resolved.join(separator);
 }
+function relativeMarkdownImagePath(target: string, markdownPath: string) {
+  const directory = markdownPath.slice(0, Math.max(markdownPath.lastIndexOf("\\"), markdownPath.lastIndexOf("/")));
+  const targetParts = target.replace(/\\/g, "/").split("/").filter(Boolean);
+  const directoryParts = directory.replace(/\\/g, "/").split("/").filter(Boolean);
+  let commonLength = 0;
+  while (commonLength < targetParts.length && commonLength < directoryParts.length && targetParts[commonLength].toLowerCase() === directoryParts[commonLength].toLowerCase()) commonLength += 1;
+  return [...directoryParts.slice(commonLength).map(() => ".."), ...targetParts.slice(commonLength)].join("/") || ".";
+}
+type ImageCopyTargets = { kind: "remote"; url: string } | { kind: "local"; absolutePath: string; relativePath: string } | null;
+function imageCopyTargets(source: string | undefined, target: string | null, markdownPath: string): ImageCopyTargets {
+  if (!source) return null;
+  if (/^https?:/i.test(source)) return { kind: "remote", url: source };
+  if (!target || /^(?:data:|blob:|asset:)/i.test(source)) return null;
+  return { kind: "local", absolutePath: target, relativePath: relativeMarkdownImagePath(target, markdownPath) };
+}
 function prepareMarkdownContent(content: string) {
   return Promise.resolve({
     content: content.replace(
@@ -120,23 +137,39 @@ function prepareMarkdownContent(content: string) {
 function MarkdownImage({
   src,
   alt,
+  className,
   markdownPath,
   report,
   ...props
 }: MarkdownImageProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+  const [imageFailed, setImageFailed] = useState(false);
   const target = src ? resolveMarkdownImagePath(src, markdownPath) : null;
   const mime = target
     ? imageMimeTypes[target.split(".").pop()?.toLowerCase() ?? ""]
     : undefined;
   const assetUrl = target ? localImageAssetUrl(target) : null;
+  const copyTargets = imageCopyTargets(src, target, markdownPath);
+  const copyMenu = copyTargets && (
+    <ContextMenuContent className="min-w-52 p-1">
+      {copyTargets.kind === "local" ? (
+        <>
+          <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.absolutePath)}>复制图片绝对路径</ContextMenuItem>
+          <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.relativePath)}>复制图片相对路径</ContextMenuItem>
+        </>
+      ) : (
+        <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.url)}>复制图片链接</ContextMenuItem>
+      )}
+    </ContextMenuContent>
+  );
 
   useEffect(() => {
+    let cancelled = false;
     if (!src || /^(?:https?:|data:|blob:|asset:)/i.test(src)) {
       setImageUrl(src ?? null);
       setFallbackUrl(null);
-      return;
+      return () => { cancelled = true; };
     }
     if (!target || !mime) {
       setImageUrl(null);
@@ -149,10 +182,11 @@ function MarkdownImage({
         mime,
         error: !target ? "无法解析图片路径" : "不支持的图片格式",
       });
-      return;
+      return () => { cancelled = true; };
     }
+    setImageUrl(null);
     setFallbackUrl(null);
-    setImageUrl(assetUrl);
+    setImageFailed(false);
     report({
       phase: "asset",
       source: String(src),
@@ -163,16 +197,82 @@ function MarkdownImage({
       urlType: "asset",
       url: assetUrl ?? undefined,
     });
+    void invoke<number[]>("fs_read_binary", {
+      path: target,
+      workspace: currentWorkspaceEnv(),
+    })
+      .then((bytes) => {
+        if (cancelled) return;
+        setImageUrl(imageDataUrl(bytes, mime));
+        setImageFailed(false);
+        report({
+          phase: "read",
+          source: String(src),
+          target,
+          workspace: JSON.stringify(currentWorkspaceEnv()),
+          status: "loaded",
+          mime,
+          byteLength: bytes.length,
+          urlType: "data",
+        });
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        if (assetUrl) setFallbackUrl(assetUrl);
+        else setImageFailed(true);
+        report({
+          phase: "read",
+          source: String(src),
+          target,
+          workspace: JSON.stringify(currentWorkspaceEnv()),
+          status: "failed",
+          mime,
+          error: String(error),
+        });
+      });
+    return () => { cancelled = true; };
   }, [src, markdownPath, target, mime, assetUrl, report]);
+  if (imageFailed) {
+    return (
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <span
+        className={cn("inline-flex items-center align-middle leading-normal text-foreground", className)}
+        role="img"
+        aria-label={alt ?? "图片"}
+      >
+        <span aria-hidden="true" className="inline-flex size-[1.1em] shrink-0 translate-y-[0.05em] items-center justify-center text-muted-foreground">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" className="size-full">
+            <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" />
+            <circle cx="5" cy="5" r="1.25" />
+            <path d="m2.5 12 3.25-3.25 2.25 2.25 1.75-1.75 4 4" />
+          </svg>
+        </span>
+        {`![${alt ?? ""}](${src ?? ""})`}
+          </span>
+        </ContextMenuTrigger>
+        {copyMenu}
+      </ContextMenu>
+    );
+  }
+
+  if (!imageUrl && !fallbackUrl) return null;
 
   return (
-    <img
-      {...props}
-      src={fallbackUrl ?? imageUrl ?? undefined}
-      alt={alt ?? ""}
-      loading="lazy"
-      onError={(event) => {
-        if (fallbackUrl || !target || !mime) return;
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <img
+          {...props}
+          className={cn("block h-auto max-w-full object-contain", className)}
+          src={fallbackUrl ?? imageUrl ?? undefined}
+          alt={alt ?? ""}
+          loading="lazy"
+          onError={(event) => {
+        setImageFailed(true);
+        setImageUrl(null);
+        setFallbackUrl(null);
+        if (!target || !mime) return;
+        if (fallbackUrl) return;
         report({
           source: String(src),
           target,
@@ -199,7 +299,8 @@ function MarkdownImage({
             error: String(error),
           }));
       }}
-      onLoad={(event) => {
+          onLoad={(event) => {
+        setImageFailed(false);
         report({
           source: String(src),
           target,
@@ -211,9 +312,15 @@ function MarkdownImage({
           naturalHeight: event.currentTarget.naturalHeight,
         });
       }}
-    />
+        />
+      </ContextMenuTrigger>
+      {copyMenu}
+    </ContextMenu>
   );
-}export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
+
+}
+
+export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [renderedContent, setRenderedContent] = useState("");
   const [imageDiagnostics, setImageDiagnostics] = useState<ImageDiagnostic[]>([]);
@@ -360,11 +467,12 @@ function MarkdownImage({
           )}
           {status.kind === "ready" && (
             <Streamdown
-              className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_a]:text-primary [&_a]:underline"
+              className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-8 [&_h1]:mb-4 [&_h1]:border-b [&_h1]:border-border [&_h1]:pb-2 [&_h1]:text-3xl [&_h1]:font-bold [&_h2]:mt-7 [&_h2]:mb-3 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:text-xl [&_h3]:font-semibold [&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:text-lg [&_h4]:font-semibold [&_h5]:mt-4 [&_h5]:mb-2 [&_h5]:text-base [&_h5]:font-semibold [&_h6]:mt-4 [&_h6]:mb-2 [&_h6]:text-sm [&_h6]:font-semibold [&_p]:my-3 [&_hr]:my-6 [&_hr]:border-border [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1 [&_input[type=checkbox]]:mr-2 [&_input[type=checkbox]]:accent-primary"
               components={
                 {
                   a: MarkdownLink,
-                  code: MarkdownCode as Components["code"],
+                  code: MarkdownCodeBlock as Components["code"],
+                  inlineCode: MarkdownInlineCode as Components["inlineCode"],
                   img: (props) => (
                     <MarkdownImage
                       {...props}

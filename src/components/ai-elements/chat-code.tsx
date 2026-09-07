@@ -59,6 +59,11 @@ export type ChatCodeBlockProps = {
   lang: string | null;
 };
 
+export function StaticCodeBlock({ code, lang }: ChatCodeBlockProps) {
+  const label = normalizeLangLabel(lang ?? "");
+  return <FinalizedCodeBlock code={code} lang={label} />;
+}
+
 export function ChatCodeBlock({ code, lang }: ChatCodeBlockProps) {
   const streaming = useContext(StreamingCtx);
   const label = normalizeLangLabel(lang ?? "");

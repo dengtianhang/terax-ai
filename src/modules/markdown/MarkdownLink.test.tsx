@@ -6,6 +6,12 @@ const { openUrl } = vi.hoisted(() => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
 describe("MarkdownLink", () => {
+  it("keeps the Typora-style blue link class after renderer classes", async () => {
+    const { MarkdownLink } = await import("./MarkdownLink");
+    const element = MarkdownLink({ href: "https://example.com", children: "链接", className: "text-foreground" });
+    expect(element.props.className).toContain("!text-[#4183c4]");
+    expect(element.props.className).toContain("underline");
+  });
   afterEach(() => {
     vi.clearAllMocks();
   });

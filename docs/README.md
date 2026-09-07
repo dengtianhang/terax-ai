@@ -7,6 +7,8 @@
 ## Getting started
 
 - [TERAX.md](TERAX.md) - 架构文档和开发约定
+- [Markdown 兼容性测试](markdown-compatibility.md) - Markdown 语法、代码块保真度和 Typora/GFM 兼容性测试用例。
+- [Markdown 预览对比样例](markdown-preview-comparison.md) - 可直接在 Terax、Typora 和 VS Code 中打开的兼容性对照文件。
 - [需求列表](REQUIREMENTS.md)
 - [Bug 记录](BUGS.md)
 - [CONTRIBUTING.md](../CONTRIBUTING.md) - 贡献方式、质量标准和项目结构
@@ -24,5 +26,6 @@
 ## 贡献指南
 
 - [Testing](contributing/testing.md) - the testing contract, how to run checks, and what makes a good core-subsystem test.
+
 
 
