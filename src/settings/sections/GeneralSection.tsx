@@ -285,11 +285,7 @@ export function GeneralSection() {
                     </span>
                   </TooltipTrigger>
                   <TooltipContent side="top" className="max-w-65 text-[11px]">
-                    xterm's WebGL renderer caches glyphs in a GPU texture atlas.
-                    On some macOS setups (especially with Nerd Fonts), the atlas
-                    corrupts and terminal text becomes unreadable. Turn this off
-                    as a fallback — performance dips slightly, but text renders
-                    correctly via the DOM renderer.
+                    {tt("xterm's WebGL renderer caches glyphs in a GPU texture atlas. On some macOS setups (especially with Nerd Fonts), the atlas corrupts and terminal text becomes unreadable. Turn this off as a fallback — performance dips slightly, but text renders correctly via the DOM renderer.")}
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
@@ -332,7 +328,7 @@ export function GeneralSection() {
                   value={style.value}
                   className="text-[12px]"
                 >
-                  {style.label}
+                  {tt(style.label)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -363,7 +359,7 @@ export function GeneralSection() {
                   value={w.value}
                   className="text-[12px]"
                 >
-                  {w.label}
+                  {tt(w.label)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -373,10 +369,10 @@ export function GeneralSection() {
           title={tt("Integrated terminal shell")}
           description={
             shells.find((s) => s.path === terminalShell)?.integrated === false
-              ? "Command blocks and directory tracking are unavailable for this shell."
+              ? tt("Command blocks and directory tracking are unavailable for this shell.")
               : wslDistros.length > 0
-                ? "Shell for the integrated terminal. WSL spaces use the distro login shell. Existing tabs keep their shell."
-                : "Shell for new terminal tabs. Existing tabs keep their shell."
+                ? tt("Shell for the integrated terminal. WSL spaces use the distro login shell. Existing tabs keep their shell.")
+                : tt("Shell for new terminal tabs. Existing tabs keep their shell.")
           }
         >
           <Select
@@ -393,7 +389,7 @@ export function GeneralSection() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={SHELL_AUTO} className="text-[12px]">
-                Auto
+                {tt("Auto")}
               </SelectItem>
               {shells.map((s) => (
                 <SelectItem key={s.path} value={s.path} className="text-[12px]">
@@ -420,7 +416,7 @@ export function GeneralSection() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="local" className="text-[12px]">
-                  Windows
+                  {tt("Windows")}
                 </SelectItem>
                 {wslDistros.map((d) => (
                   <SelectItem
@@ -439,7 +435,7 @@ export function GeneralSection() {
                       value={defaultWorkspaceEnv}
                       className="text-[12px]"
                     >
-                      {defaultWorkspaceEnv.slice("wsl:".length)} (unavailable)
+                      {defaultWorkspaceEnv.slice("wsl:".length)} {tt("(unavailable)")}
                     </SelectItem>
                   )}
               </SelectContent>
@@ -460,7 +456,7 @@ export function GeneralSection() {
             <SelectContent>
               {LETTER_SPACINGS.map((v) => (
                 <SelectItem key={v} value={String(v)} className="text-[12px]">
-                  {v > 0 ? `+${v}` : v} px
+                  {v > 0 ? `+${v}` : v} {tt("px")}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -481,7 +477,7 @@ export function GeneralSection() {
                   value={String(size)}
                   className="text-[12px]"
                 >
-                  {size} px
+                  {size} {tt("px")}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -505,7 +501,7 @@ export function GeneralSection() {
                   value={String(lines)}
                   className="text-[12px]"
                 >
-                  {lines.toLocaleString()} lines
+                  {lines.toLocaleString()} {tt("lines")}
                 </SelectItem>
               ))}
             </SelectContent>
