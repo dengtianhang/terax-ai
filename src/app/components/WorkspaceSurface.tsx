@@ -2,7 +2,6 @@ import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
-import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
 import type { Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
@@ -33,6 +32,7 @@ type Props = {
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
+  onSetMarkdownSplit: EditorStackProps["onSetMarkdownSplit"];
 };
 
 const LAYER = "absolute inset-0";
@@ -65,12 +65,12 @@ export function WorkspaceSurface({
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
+  onSetMarkdownSplit,
 }: Props) {
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
-  const isEditorTab = kind === "editor";
+  const isEditorTab = kind === "editor" || kind === "markdown";
   const isPreviewTab = kind === "preview";
-  const isMarkdownTab = kind === "markdown";
   const isAiDiffTab = kind === "ai-diff";
   const isGitDiffTab = kind === "git-diff" || kind === "git-commit-file";
   const isGitHistoryTab = kind === "git-history";
@@ -107,6 +107,7 @@ export function WorkspaceSurface({
           onDirtyChange={onEditorDirtyChange}
           onCloseTab={onEditorCloseTab}
           onSetMarkdownView={onSetMarkdownView}
+          onSetMarkdownSplit={onSetMarkdownSplit}
         />
       </div>
       <div
@@ -118,16 +119,6 @@ export function WorkspaceSurface({
           activeId={activeId}
           registerHandle={registerPreviewHandle}
           onUrlChange={onPreviewUrlChange}
-        />
-      </div>
-      <div
-        className={cn(LAYER, !isMarkdownTab && "invisible pointer-events-none")}
-        aria-hidden={!isMarkdownTab}
-      >
-        <MarkdownStack
-          tabs={tabs}
-          activeId={activeId}
-          onSetMarkdownView={onSetMarkdownView}
         />
       </div>
       <div

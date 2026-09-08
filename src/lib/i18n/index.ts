@@ -32,6 +32,7 @@ export type MessageKey =
   | "common.loading"
   | "common.raw"
   | "common.rendered"
+  | "common.split"
   | "header.settings"
   | "header.toggleSidebar"
   | "header.commandPalette"

@@ -1,9 +1,22 @@
-import { MarkdownCodeBlock, MarkdownInlineCode } from "@/components/ai-elements/markdown-code";
+import {
+  MarkdownCodeBlock,
+  MarkdownInlineCode,
+} from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/modules/explorer/lib/contextActions";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import { listenFsChanged, parentDir, watchAdd, watchRemove } from "@/modules/explorer/lib/watch";
+import {
+  listenFsChanged,
+  parentDir,
+  watchAdd,
+  watchRemove,
+} from "@/modules/explorer/lib/watch";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
@@ -24,7 +37,9 @@ type Status =
 type Props = {
   path: string;
   visible: boolean;
+  content?: string;
   onSetView: (mode: "rendered" | "raw") => void;
+  showViewToggle?: boolean;
 };
 type ImageDiagnostic = {
   phase?: "asset" | "read" | "render";
@@ -77,9 +92,7 @@ function imageDataUrl(bytes: number[], mime: string) {
   }
   return `data:${mime};base64,${btoa(binary)}`;
 }
-const markdownRehypePlugins = [
-  defaultRehypePlugins.raw,
-];
+const markdownRehypePlugins = [defaultRehypePlugins.raw];
 function resolveMarkdownImagePath(source: string, markdownPath: string) {
   const decoded = decodeURIComponent(source.split(/[?#]/, 1)[0]);
   if (/^(?:https?:|data:|blob:|asset:)/i.test(decoded)) return null;
@@ -108,15 +121,39 @@ function resolveMarkdownImagePath(source: string, markdownPath: string) {
     : resolved.join(separator);
 }
 function relativeMarkdownImagePath(target: string, markdownPath: string) {
-  const directory = markdownPath.slice(0, Math.max(markdownPath.lastIndexOf("\\"), markdownPath.lastIndexOf("/")));
+  const directory = markdownPath.slice(
+    0,
+    Math.max(markdownPath.lastIndexOf("\\"), markdownPath.lastIndexOf("/")),
+  );
   const targetParts = target.replace(/\\/g, "/").split("/").filter(Boolean);
-  const directoryParts = directory.replace(/\\/g, "/").split("/").filter(Boolean);
+  const directoryParts = directory
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter(Boolean);
   let commonLength = 0;
-  while (commonLength < targetParts.length && commonLength < directoryParts.length && targetParts[commonLength].toLowerCase() === directoryParts[commonLength].toLowerCase()) commonLength += 1;
-  return [...directoryParts.slice(commonLength).map(() => ".."), ...targetParts.slice(commonLength)].join("/") || ".";
+  while (
+    commonLength < targetParts.length &&
+    commonLength < directoryParts.length &&
+    targetParts[commonLength].toLowerCase() ===
+      directoryParts[commonLength].toLowerCase()
+  )
+    commonLength += 1;
+  return (
+    [
+      ...directoryParts.slice(commonLength).map(() => ".."),
+      ...targetParts.slice(commonLength),
+    ].join("/") || "."
+  );
 }
-type ImageCopyTargets = { kind: "remote"; url: string } | { kind: "local"; absolutePath: string; relativePath: string } | null;
-function imageCopyTargets(source: string | undefined, target: string | null, markdownPath: string): ImageCopyTargets {
+type ImageCopyTargets =
+  | { kind: "remote"; url: string }
+  | { kind: "local"; absolutePath: string; relativePath: string }
+  | null;
+function imageCopyTargets(
+  source: string | undefined,
+  target: string | null,
+  markdownPath: string,
+): ImageCopyTargets {
   if (!source) return null;
   if (/^https?:/i.test(source)) return { kind: "remote", url: source };
   if (!target || /^(?:data:|blob:|asset:)/i.test(source)) return null;
@@ -130,7 +167,8 @@ function prepareMarkdownContent(content: string) {
     ),
     objectUrls: [] as string[],
   });
-}type MarkdownImageProps = ComponentProps<"img"> & {
+}
+type MarkdownImageProps = ComponentProps<"img"> & {
   markdownPath: string;
   report: (diagnostic: ImageDiagnostic) => void;
 };
@@ -155,11 +193,21 @@ function MarkdownImage({
     <ContextMenuContent className="min-w-52 p-1">
       {copyTargets.kind === "local" ? (
         <>
-          <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.absolutePath)}>复制图片绝对路径</ContextMenuItem>
-          <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.relativePath)}>复制图片相对路径</ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => void copyToClipboard(copyTargets.absolutePath)}
+          >
+            复制图片绝对路径
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => void copyToClipboard(copyTargets.relativePath)}
+          >
+            复制图片相对路径
+          </ContextMenuItem>
         </>
       ) : (
-        <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.url)}>复制图片链接</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void copyToClipboard(copyTargets.url)}>
+          复制图片链接
+        </ContextMenuItem>
       )}
     </ContextMenuContent>
   );
@@ -169,7 +217,9 @@ function MarkdownImage({
     if (!src || /^(?:https?:|data:|blob:|asset:)/i.test(src)) {
       setImageUrl(src ?? null);
       setFallbackUrl(null);
-      return () => { cancelled = true; };
+      return () => {
+        cancelled = true;
+      };
     }
     if (!target || !mime) {
       setImageUrl(null);
@@ -182,7 +232,9 @@ function MarkdownImage({
         mime,
         error: !target ? "无法解析图片路径" : "不支持的图片格式",
       });
-      return () => { cancelled = true; };
+      return () => {
+        cancelled = true;
+      };
     }
     setImageUrl(null);
     setFallbackUrl(null);
@@ -230,25 +282,39 @@ function MarkdownImage({
           error: String(error),
         });
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [src, markdownPath, target, mime, assetUrl, report]);
   if (imageFailed) {
     return (
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <span
-        className={cn("inline-flex items-center align-middle leading-normal text-foreground", className)}
-        role="img"
-        aria-label={alt ?? "图片"}
-      >
-        <span aria-hidden="true" className="inline-flex size-[1.1em] shrink-0 translate-y-[0.05em] items-center justify-center text-muted-foreground">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" className="size-full">
-            <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" />
-            <circle cx="5" cy="5" r="1.25" />
-            <path d="m2.5 12 3.25-3.25 2.25 2.25 1.75-1.75 4 4" />
-          </svg>
-        </span>
-        {`![${alt ?? ""}](${src ?? ""})`}
+            className={cn(
+              "inline-flex items-center align-middle leading-normal text-foreground",
+              className,
+            )}
+            role="img"
+            aria-label={alt ?? "图片"}
+          >
+            <span
+              aria-hidden="true"
+              className="inline-flex size-[1.1em] shrink-0 translate-y-[0.05em] items-center justify-center text-muted-foreground"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.25"
+                className="size-full"
+              >
+                <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" />
+                <circle cx="5" cy="5" r="1.25" />
+                <path d="m2.5 12 3.25-3.25 2.25 2.25 1.75-1.75 4 4" />
+              </svg>
+            </span>
+            {`![${alt ?? ""}](${src ?? ""})`}
           </span>
         </ContextMenuTrigger>
         {copyMenu}
@@ -268,67 +334,78 @@ function MarkdownImage({
           alt={alt ?? ""}
           loading="lazy"
           onError={(event) => {
-        setImageFailed(true);
-        setImageUrl(null);
-        setFallbackUrl(null);
-        if (!target || !mime) return;
-        if (fallbackUrl) return;
-        report({
-          source: String(src),
-          target,
-          workspace: JSON.stringify(currentWorkspaceEnv()),
-          status: "failed",
-          phase: "render",
-          mime,
-          currentSrc: event.currentTarget.currentSrc,
-          error: "asset image load failed; trying IPC data URL",
-        });
-        void invoke<number[]>("fs_read_binary", {
-          path: target,
-          workspace: currentWorkspaceEnv(),
-        })
-          .then((bytes) => imageDataUrl(bytes, mime))
-          .then((dataUrl) => setFallbackUrl(dataUrl))
-          .catch((error) => report({
-            source: String(src),
-            target,
-            workspace: JSON.stringify(currentWorkspaceEnv()),
-            status: "failed",
-            phase: "read",
-            mime,
-            error: String(error),
-          }));
-      }}
+            setImageFailed(true);
+            setImageUrl(null);
+            setFallbackUrl(null);
+            if (!target || !mime) return;
+            if (fallbackUrl) return;
+            report({
+              source: String(src),
+              target,
+              workspace: JSON.stringify(currentWorkspaceEnv()),
+              status: "failed",
+              phase: "render",
+              mime,
+              currentSrc: event.currentTarget.currentSrc,
+              error: "asset image load failed; trying IPC data URL",
+            });
+            void invoke<number[]>("fs_read_binary", {
+              path: target,
+              workspace: currentWorkspaceEnv(),
+            })
+              .then((bytes) => imageDataUrl(bytes, mime))
+              .then((dataUrl) => setFallbackUrl(dataUrl))
+              .catch((error) =>
+                report({
+                  source: String(src),
+                  target,
+                  workspace: JSON.stringify(currentWorkspaceEnv()),
+                  status: "failed",
+                  phase: "read",
+                  mime,
+                  error: String(error),
+                }),
+              );
+          }}
           onLoad={(event) => {
-        setImageFailed(false);
-        report({
-          source: String(src),
-          target,
-          workspace: JSON.stringify(currentWorkspaceEnv()),
-          status: "loaded",
-          phase: "render",
-          currentSrc: event.currentTarget.currentSrc,
-          naturalWidth: event.currentTarget.naturalWidth,
-          naturalHeight: event.currentTarget.naturalHeight,
-        });
-      }}
+            setImageFailed(false);
+            report({
+              source: String(src),
+              target,
+              workspace: JSON.stringify(currentWorkspaceEnv()),
+              status: "loaded",
+              phase: "render",
+              currentSrc: event.currentTarget.currentSrc,
+              naturalWidth: event.currentTarget.naturalWidth,
+              naturalHeight: event.currentTarget.naturalHeight,
+            });
+          }}
         />
       </ContextMenuTrigger>
       {copyMenu}
     </ContextMenu>
   );
-
 }
 
-export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
+export function MarkdownPreviewPane({
+  path,
+  visible,
+  content,
+  onSetView,
+  showViewToggle = true,
+}: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [renderedContent, setRenderedContent] = useState("");
-  const [imageDiagnostics, setImageDiagnostics] = useState<ImageDiagnostic[]>([]);
+  const [imageDiagnostics, setImageDiagnostics] = useState<ImageDiagnostic[]>(
+    [],
+  );
   const [imageDiagnosticsOpen, setImageDiagnosticsOpen] = useState(false);
   const reportImage = useCallback((diagnostic: ImageDiagnostic) => {
     setImageDiagnostics((current) => {
       const index = current.findIndex(
-        (item) => item.source === diagnostic.source && item.target === diagnostic.target,
+        (item) =>
+          item.source === diagnostic.source &&
+          item.target === diagnostic.target,
       );
       if (index < 0) return [...current, diagnostic];
       const next = [...current];
@@ -337,8 +414,8 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
     });
   }, []);
   const reload = useCallback(() => {
+    if (content !== undefined) return () => {};
     let cancelled = false;
-    setStatus({ kind: "loading" });
     invoke<ReadResult>("fs_read_file", {
       path,
       workspace: currentWorkspaceEnv(),
@@ -356,34 +433,43 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [content, path]);
   useEffect(() => reload(), [reload]);
   useEffect(() => {
+    if (content !== undefined) return;
     const directory = parentDir(path);
     const normalizedPath = path.replace(/\\/g, "/").toLowerCase();
     watchAdd([directory]);
     let alive = true;
     let unlisten: (() => void) | undefined;
     void listenFsChanged((paths) => {
-      if (alive && paths.some((changed) => changed.replace(/\\/g, "/").toLowerCase() === normalizedPath)) reload();
+      if (
+        alive &&
+        paths.some(
+          (changed) =>
+            changed.replace(/\\/g, "/").toLowerCase() === normalizedPath,
+        )
+      )
+        reload();
     }).then((cleanup) => {
       if (alive) unlisten = cleanup;
       else cleanup();
     });
-    return () => { alive = false; unlisten?.(); watchRemove([directory]); };
-  }, [path, reload]);
+    return () => {
+      alive = false;
+      unlisten?.();
+      watchRemove([directory]);
+    };
+  }, [content, path, reload]);
+  const previewContent =
+    content ?? (status.kind === "ready" ? status.content : undefined);
   useEffect(() => {
-    if (status.kind !== "ready") {
-      setRenderedContent("");
-      setImageDiagnostics([]);
-      setImageDiagnosticsOpen(false);
-      return;
-    }
+    if (previewContent === undefined) return;
     let cancelled = false;
     let objectUrls: string[] = [];
     setImageDiagnostics([]);
     setImageDiagnosticsOpen(false);
-    void prepareMarkdownContent(status.content).then((result) => {
+    void prepareMarkdownContent(previewContent).then((result) => {
       if (cancelled) {
         result.objectUrls.forEach((url) => URL.revokeObjectURL(url));
         return;
@@ -395,7 +481,7 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
       cancelled = true;
       objectUrls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [path, status, reportImage]);
+  }, [previewContent]);
   useEffect(() => {
     if (status.kind !== "ready") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -419,7 +505,14 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
         !visible && "pointer-events-none",
       )}
     >
-      <MarkdownViewToggle mode="rendered" onChange={onSetView} />
+      {showViewToggle && (
+        <MarkdownViewToggle
+          mode="rendered"
+          onChange={(mode) => {
+            if (mode !== "split") onSetView(mode);
+          }}
+        />
+      )}
       {imageDiagnosticsOpen && imageDiagnostics.length > 0 && (
         <details className="absolute right-3 top-12 z-10 max-w-[min(620px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-2 text-[11px] shadow-md">
           <summary className="cursor-pointer text-foreground">
@@ -438,7 +531,10 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
           </button>
           <div className="mt-2 max-h-56 space-y-2 overflow-auto">
             {imageDiagnostics.map((item, index) => (
-              <pre key={`${item.source}-${index}`} className="whitespace-pre-wrap break-all text-muted-foreground">
+              <pre
+                key={`${item.source}-${index}`}
+                className="whitespace-pre-wrap break-all text-muted-foreground"
+              >
                 {JSON.stringify(item, null, 2)}
               </pre>
             ))}
@@ -447,7 +543,7 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
       )}
       <div className="flex-1 overflow-auto">
         <div className="px-8 py-6">
-          {status.kind === "loading" && (
+          {status.kind === "loading" && !renderedContent && (
             <p className="text-[12px] text-muted-foreground">Loading…</p>
           )}
           {status.kind === "error" && (
@@ -465,8 +561,9 @@ export function MarkdownPreviewPane({ path, visible, onSetView }: Props) {
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}
-          {status.kind === "ready" && (
+          {renderedContent && (
             <Streamdown
+              key={renderedContent}
               className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-8 [&_h1]:mb-4 [&_h1]:border-b [&_h1]:border-border [&_h1]:pb-2 [&_h1]:text-3xl [&_h1]:font-bold [&_h2]:mt-7 [&_h2]:mb-3 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:text-xl [&_h3]:font-semibold [&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:text-lg [&_h4]:font-semibold [&_h5]:mt-4 [&_h5]:mb-2 [&_h5]:text-base [&_h5]:font-semibold [&_h6]:mt-4 [&_h6]:mb-2 [&_h6]:text-sm [&_h6]:font-semibold [&_p]:my-3 [&_hr]:my-6 [&_hr]:border-border [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1 [&_input[type=checkbox]]:mr-2 [&_input[type=checkbox]]:accent-primary"
               components={
                 {

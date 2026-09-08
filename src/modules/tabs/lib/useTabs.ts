@@ -63,6 +63,7 @@ export type EditorTab = TabBase & {
    */
   preview: boolean;
   overrideLanguage?: string | null;
+  markdownSplit?: boolean;
 };
 
 export type PreviewTab = TabBase & {
@@ -144,6 +145,7 @@ export type TabPatch = Partial<{
   /** Empty string resets a terminal tab to its cwd-derived name. */
   customTitle: string;
   overrideLanguage: string | null;
+  markdownSplit: boolean;
 }>;
 
 export type GitDiffOpenInput = {
@@ -1189,6 +1191,9 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
           ...(patch.path !== undefined && { path: patch.path }),
           ...(patch.overrideLanguage !== undefined && {
             overrideLanguage: patch.overrideLanguage,
+          }),
+          ...(patch.markdownSplit !== undefined && {
+            markdownSplit: patch.markdownSplit,
           }),
         };
       }),

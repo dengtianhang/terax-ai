@@ -5,7 +5,7 @@ import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
-import { history, historyField, redo, undo } from "@codemirror/commands";
+import { redo, undo } from "@codemirror/commands";
 import {
   findNext,
   findPrevious,
@@ -90,18 +90,13 @@ type Props = {
   overrideLanguage?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
   onSaved?: () => void;
+  onContentChange?: (content: string) => void;
   onClose?: () => void;
 };
 
 // Above this, syntax highlighting and LSP are disabled: a multi-MB lezer
 // parse tree and a didOpen of that size cost far more than they give.
 const SYNTAX_MAX_BYTES = 4 * 1024 * 1024;
-
-const markdownEditorStates = new Map<string, { content: string; json: unknown }>();
-function markdownStateKey(path: string): string {
-  return path.replace(/[\\]/g, "/").toLowerCase();
-}
-
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -121,7 +116,14 @@ function imageDataUrl(bytes: number[], mime: string): string {
 // skip re-rendering entirely when App re-renders (terminal events, tab churn).
 export const EditorPane = memo(
   forwardRef<EditorPaneHandle, Props>(function EditorPane(props, ref) {
-    const { path, overrideLanguage, onDirtyChange, onSaved, onClose } = props;
+    const {
+      path,
+      overrideLanguage,
+      onDirtyChange,
+      onSaved,
+      onContentChange,
+      onClose,
+    } = props;
 
     const { doc, onChange, save, reload, adoptDiskText, openAnyway } =
       useDocument({
@@ -133,10 +135,7 @@ export const EditorPane = memo(
     const adoptDiskTextRef = useRef(adoptDiskText);
     adoptDiskTextRef.current = adoptDiskText;
     const cmRef = useRef<ReactCodeMirrorRef>(null);
-    const isMarkdown = /\.(?:md|markdown)$/i.test(path);
-    const cachedMarkdownState = isMarkdown
-      ? markdownEditorStates.get(markdownStateKey(path))
-      : undefined;
+
     const themeExt = useEditorThemeExt();
     const vimMode = usePreferencesStore((s) => s.vimMode);
     const wordWrapColumn = usePreferencesStore((s) =>
@@ -146,8 +145,12 @@ export const EditorPane = memo(
     const [langId, setLangId] = useState<string | null>(null);
     const [mediaUrl, setMediaUrl] = useState<string | null>(null);
     const [mediaError, setMediaError] = useState<string | null>(null);
-    const [imageFallbackUrl, setImageFallbackUrl] = useState<string | null>(null);
-    const [mediaDiagnostics, setMediaDiagnostics] = useState<Record<string, unknown>[]>([]);
+    const [imageFallbackUrl, setImageFallbackUrl] = useState<string | null>(
+      null,
+    );
+    const [mediaDiagnostics, setMediaDiagnostics] = useState<
+      Record<string, unknown>[]
+    >([]);
     const [mediaDiagnosticsOpen, setMediaDiagnosticsOpen] = useState(false);
     const reportMedia = useCallback((diagnostic: Record<string, unknown>) => {
       setMediaDiagnostics((current) => [...current.slice(-7), diagnostic]);
@@ -160,10 +163,22 @@ export const EditorPane = memo(
       }
       const ext = path.split(".").pop()?.toLowerCase() ?? "";
       const mime = {
-        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-        webp: "image/webp", svg: "image/svg+xml", ico: "image/x-icon",
-        mp4: "video/mp4", webm: "video/webm", ogg: "video/ogg", mov: "video/quicktime",
-        mp3: "audio/mpeg", wav: "audio/wav", flac: "audio/flac", aac: "audio/aac", m4a: "audio/mp4",
+        png: "image/png",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+        gif: "image/gif",
+        webp: "image/webp",
+        svg: "image/svg+xml",
+        ico: "image/x-icon",
+        mp4: "video/mp4",
+        webm: "video/webm",
+        ogg: "video/ogg",
+        mov: "video/quicktime",
+        mp3: "audio/mpeg",
+        wav: "audio/wav",
+        flac: "audio/flac",
+        aac: "audio/aac",
+        m4a: "audio/mp4",
         pdf: "application/pdf",
       }[ext];
       if (!mime) {
@@ -178,34 +193,58 @@ export const EditorPane = memo(
       setImageFallbackUrl(null);
       setMediaDiagnostics([]);
       setMediaDiagnosticsOpen(false);
-      const assetUrl = mime.startsWith("image/") ? convertFileSrc(path, "asset") : null;
+      const assetUrl = mime.startsWith("image/")
+        ? convertFileSrc(path, "asset")
+        : null;
       if (assetUrl) reportMedia({ phase: "asset", path, mime, url: assetUrl });
       void invoke<number[]>("fs_read_binary", {
         path,
         workspace: currentWorkspaceEnv(),
-      }).then((bytes) => {
-        if (cancelled) return;
-        if (mime.startsWith("image/")) {
-          reportMedia({ phase: "ipc", status: "loaded", path, mime, byteLength: bytes.length });
-          return Promise.resolve(imageDataUrl(bytes, mime))
-            .then((dataUrl) => {
-              if (!cancelled) setMediaUrl(dataUrl);
+      })
+        .then((bytes) => {
+          if (cancelled) return;
+          if (mime.startsWith("image/")) {
+            reportMedia({
+              phase: "ipc",
+              status: "loaded",
+              path,
+              mime,
+              byteLength: bytes.length,
             });
-        }
-        objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
-        setMediaUrl(objectUrl);
-      }).catch((error: unknown) => {
-        if (cancelled) return;
-        const message = error instanceof Error ? error.message : String(error);
-        console.error("Failed to load media preview", { path, mime, message });
-        setMediaUrl(null);
-        if (mime.startsWith("image/") && assetUrl) {
-          setMediaUrl(assetUrl);
-          reportMedia({ phase: "ipc", status: "failed", path, mime, error: message });
-        } else {
-          setMediaError(message);
-        }
-      });
+            return Promise.resolve(imageDataUrl(bytes, mime)).then(
+              (dataUrl) => {
+                if (!cancelled) setMediaUrl(dataUrl);
+              },
+            );
+          }
+          objectUrl = URL.createObjectURL(
+            new Blob([Uint8Array.from(bytes)], { type: mime }),
+          );
+          setMediaUrl(objectUrl);
+        })
+        .catch((error: unknown) => {
+          if (cancelled) return;
+          const message =
+            error instanceof Error ? error.message : String(error);
+          console.error("Failed to load media preview", {
+            path,
+            mime,
+            message,
+          });
+          setMediaUrl(null);
+          if (mime.startsWith("image/") && assetUrl) {
+            setMediaUrl(assetUrl);
+            reportMedia({
+              phase: "ipc",
+              status: "failed",
+              path,
+              mime,
+              error: message,
+            });
+          } else {
+            setMediaError(message);
+          }
+        });
       return () => {
         cancelled = true;
         if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -279,6 +318,8 @@ export const EditorPane = memo(
     saveRef.current = save;
     const onSavedRef = useRef(onSaved);
     onSavedRef.current = onSaved;
+    const onContentChangeRef = useRef(onContentChange);
+    onContentChangeRef.current = onContentChange;
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
     const lspActiveRef = useRef(false);
@@ -316,7 +357,11 @@ export const EditorPane = memo(
       }
       // Snapshot before save: edits typed during the formatter round-trip
       // must not be clobbered by the disk read-back.
+      const contentAtSave = view?.state.doc.toString();
       const docAtSave = view?.state.doc;
+      if (contentAtSave !== undefined) {
+        onContentChangeRef.current?.(contentAtSave);
+      }
       const saved = await saveRef.current();
       if (!saved) return;
       if (prefs.editorFormatOnSave && formatter !== "lsp") {
@@ -336,6 +381,10 @@ export const EditorPane = memo(
             );
           }
         }
+      }
+      const latestContent = cmRef.current?.view?.state.doc.toString();
+      if (latestContent !== undefined) {
+        onContentChangeRef.current?.(latestContent);
       }
       onSavedRef.current?.();
     }, []);
@@ -405,6 +454,11 @@ export const EditorPane = memo(
 
     useEffect(() => {
       if (doc.status !== "ready") return;
+      onContentChangeRef.current?.(doc.content);
+    }, [doc]);
+
+    useEffect(() => {
+      if (doc.status !== "ready") return;
       applyPendingGoto();
       applyPendingFocus();
     }, [doc.status, applyPendingFocus, applyPendingGoto]);
@@ -430,9 +484,6 @@ export const EditorPane = memo(
           close: () => onCloseRef.current?.(),
         })),
         ...buildSharedExtensions(),
-        ...(isMarkdown
-          ? [history({ newGroupDelay: 0, joinToEvent: () => false })]
-          : []),
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
         lspCompartment.of([]),
@@ -684,19 +735,31 @@ export const EditorPane = memo(
 
       if (isImage || isVideo || isAudio || isPdf) {
         const assetUrl = mediaUrl;
-        const mime = {
-          png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
-          webp: "image/webp", svg: "image/svg+xml", ico: "image/x-icon",
-        }[ext] ?? "application/octet-stream";
+        const mime =
+          {
+            png: "image/png",
+            jpg: "image/jpeg",
+            jpeg: "image/jpeg",
+            gif: "image/gif",
+            webp: "image/webp",
+            svg: "image/svg+xml",
+            ico: "image/x-icon",
+          }[ext] ?? "application/octet-stream";
         return (
           <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
             {mediaDiagnosticsOpen && mediaDiagnostics.length > 0 && (
               <details className="absolute right-3 top-3 z-10 max-w-[min(680px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-2 text-[11px] shadow-md">
-                <summary className="cursor-pointer text-foreground">Media diagnostics ({mediaDiagnostics.length})</summary>
+                <summary className="cursor-pointer text-foreground">
+                  Media diagnostics ({mediaDiagnostics.length})
+                </summary>
                 <button
                   type="button"
                   className="mt-2 rounded border border-border px-2 py-1 text-foreground"
-                  onClick={() => void navigator.clipboard.writeText(JSON.stringify(mediaDiagnostics, null, 2))}
+                  onClick={() =>
+                    void navigator.clipboard.writeText(
+                      JSON.stringify(mediaDiagnostics, null, 2),
+                    )
+                  }
                 >
                   Copy diagnostics
                 </button>
@@ -730,15 +793,31 @@ export const EditorPane = memo(
                     currentSrc: event.currentTarget.currentSrc,
                     error: "asset image load failed; trying IPC data URL",
                   });
-                  void invoke<number[]>("fs_read_binary", { path, workspace: currentWorkspaceEnv() })
+                  void invoke<number[]>("fs_read_binary", {
+                    path,
+                    workspace: currentWorkspaceEnv(),
+                  })
                     .then((bytes) => {
-                      reportMedia({ phase: "ipc", status: "loaded", path, mime, byteLength: bytes.length });
+                      reportMedia({
+                        phase: "ipc",
+                        status: "loaded",
+                        path,
+                        mime,
+                        byteLength: bytes.length,
+                      });
                       return Promise.resolve(imageDataUrl(bytes, mime));
                     })
                     .then((dataUrl) => setImageFallbackUrl(dataUrl))
                     .catch((error: unknown) => {
-                      const message = error instanceof Error ? error.message : String(error);
-                      reportMedia({ phase: "ipc", status: "failed", path, mime, error: message });
+                      const message =
+                        error instanceof Error ? error.message : String(error);
+                      reportMedia({
+                        phase: "ipc",
+                        status: "failed",
+                        path,
+                        mime,
+                        error: message,
+                      });
                       setMediaError(message);
                     });
                 }}
@@ -752,7 +831,9 @@ export const EditorPane = memo(
               />
             )}
             {isImage && !imageFallbackUrl && mediaError && (
-              <div className="text-xs text-destructive">图片预览失败：{mediaError}</div>
+              <div className="text-xs text-destructive">
+                图片预览失败：{mediaError}
+              </div>
             )}
             {isVideo && (
               // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
@@ -783,7 +864,8 @@ export const EditorPane = memo(
         );
       }
 
-      const canForce = doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
+      const canForce =
+        doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
       return (
         <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
           <div className="text-sm text-foreground">
@@ -809,26 +891,12 @@ export const EditorPane = memo(
     return (
       <div className="flex h-full min-h-0 flex-col zoom-exempt">
         <CodeMirror
-          initialState={cachedMarkdownState?.content === doc.content ? { json: cachedMarkdownState.json, fields: { history: historyField } } : undefined}
-          onCreateEditor={(_view, state) => {
-            if (isMarkdown) {
-              markdownEditorStates.set(markdownStateKey(path), {
-                content: state.doc.toString(),
-                json: state.toJSON({ history: historyField }),
-              });
-            }
-          }}
-          onUpdate={(update) => {
-            if (isMarkdown && update.docChanged) {
-              markdownEditorStates.set(markdownStateKey(path), {
-                content: update.state.doc.toString(),
-                json: update.state.toJSON({ history: historyField }),
-              });
-            }
-          }}
           ref={cmRef}
           value={doc.content}
-          onChange={onChange}
+          onChange={(next) => {
+            onChange(next);
+            onContentChangeRef.current?.(next);
+          }}
           theme={themeExt}
           extensions={extensions}
           height="100%"
@@ -843,7 +911,7 @@ export const EditorPane = memo(
             highlightActiveLine: true,
             highlightSelectionMatches: true,
             searchKeymap: true,
-            history: !isMarkdown,
+            history: true,
           }}
         />
       </div>

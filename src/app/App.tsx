@@ -1536,6 +1536,7 @@ export default function App() {
                         onOpenCommitFile={openCommitFileDiffTab}
                         onGitHistorySearchHandle={setGitHistoryHandle}
                         onSetMarkdownView={setMarkdownView}
+                        onSetMarkdownSplit={(id, enabled) => updateTab(id, { markdownSplit: enabled })}
                       />
                     </div>
 
