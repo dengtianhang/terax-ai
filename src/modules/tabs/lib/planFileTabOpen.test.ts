@@ -127,7 +127,7 @@ describe("planMarkdownTabOpen", () => {
     expect(plan.tabs).toContainEqual(
       expect.objectContaining({
         id: 4,
-        kind: "markdown",
+        kind: "editor",
         path: "/repo/README.md",
         spaceId: "one",
       }),
@@ -153,7 +153,7 @@ describe("planMarkdownTabOpen", () => {
     expect(filePlan.tabs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          kind: "markdown",
+          kind: "editor",
           path: "/repo/README.md",
         }),
         expect.objectContaining({ kind: "editor", path: "/repo/main.rs" }),

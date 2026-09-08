@@ -182,7 +182,7 @@ export function planMarkdownTabOpen(
   const pathKey = path.replace(/\\/g, "/");
   const existing = tabs.find(
     (tab) =>
-      tab.kind === "markdown" &&
+      (tab.kind === "markdown" || tab.kind === "editor") &&
       tab.spaceId === spaceId &&
       tab.path.replace(/\\/g, "/") === pathKey,
   );
@@ -194,10 +194,13 @@ export function planMarkdownTabOpen(
       ...tabs,
       {
         id: tabId,
-        kind: "markdown",
+        kind: "editor",
         spaceId,
         title: basename(path),
         path,
+        dirty: false,
+        preview: false,
+        overrideLanguage: null,
       },
     ],
     tabId,

@@ -57,6 +57,7 @@ export function EditorStack({
   const [draftContents, setDraftContents] = useState<Map<number, string>>(
     new Map(),
   );
+  const splitRoots = useRef(new Map<number, HTMLDivElement>());
 
   const getRefCallback = (id: number) => {
     let cb = refCallbacks.current.get(id);
@@ -119,6 +120,53 @@ export function EditorStack({
     });
   }, [editors]);
 
+  useEffect(() => {
+    const cleanups: (() => void)[] = [];
+    const observers: MutationObserver[] = [];
+    const bindRoot = (root: HTMLDivElement) => {
+      let cleanup: (() => void) | undefined;
+      const bind = () => {
+        if (cleanup) return;
+        const editorScroller = root.querySelector<HTMLElement>(".cm-scroller");
+        const previewScroller = root.querySelector<HTMLElement>("[data-markdown-preview-scroll]");
+        if (!editorScroller || !previewScroller) return;
+
+        let syncing = false;
+        const syncScroll = (source: HTMLElement, target: HTMLElement) => {
+          if (syncing) return;
+          const sourceMax = Math.max(0, source.scrollHeight - source.clientHeight);
+          const targetMax = Math.max(0, target.scrollHeight - target.clientHeight);
+          const ratio = sourceMax > 0 ? source.scrollTop / sourceMax : 0;
+          syncing = true;
+          target.scrollTop = ratio * targetMax;
+          requestAnimationFrame(() => {
+            syncing = false;
+          });
+        };
+        const onEditorScroll = () => syncScroll(editorScroller, previewScroller);
+        const onPreviewScroll = () => syncScroll(previewScroller, editorScroller);
+        editorScroller.addEventListener("scroll", onEditorScroll, { passive: true });
+        previewScroller.addEventListener("scroll", onPreviewScroll, { passive: true });
+        cleanup = () => {
+          editorScroller.removeEventListener("scroll", onEditorScroll);
+          previewScroller.removeEventListener("scroll", onPreviewScroll);
+        };
+        cleanups.push(cleanup);
+      };
+      bind();
+      const observer = new MutationObserver(bind);
+      observer.observe(root, { childList: true, subtree: true });
+      observers.push(observer);
+    };
+    for (const root of splitRoots.current.values()) bindRoot(root);
+    return () => {
+      observers.forEach((observer) => observer.disconnect());
+      cleanups.forEach((cleanup) => {
+        cleanup();
+      });
+    };
+  })
+
   if (editors.length === 0) return null;
   return (
     <div className="relative h-full w-full">
@@ -158,7 +206,13 @@ export function EditorStack({
             )}
             aria-hidden={!visible}
           >
-            <div className="relative h-full overflow-hidden bg-background">
+            <div
+              ref={(element) => {
+                if (element) splitRoots.current.set(t.id, element);
+                else splitRoots.current.delete(t.id);
+              }}
+              className="relative h-full overflow-hidden bg-background"
+            >
               {markdown && (
                 <MarkdownViewToggle
                   mode={
@@ -196,6 +250,7 @@ export function EditorStack({
                 {(split || t.kind === "markdown") && (
                   <div
                     className="absolute inset-y-0 right-0 overflow-hidden"
+                    data-markdown-preview-pane
                     style={{ width: split ? "50%" : "100%" }}
                   >
                     <MarkdownPreviewPaneLazy

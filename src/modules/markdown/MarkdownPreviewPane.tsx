@@ -541,7 +541,7 @@ export function MarkdownPreviewPane({
           </div>
         </details>
       )}
-      <div className="flex-1 overflow-auto">
+      <div className="flex-1 overflow-auto" data-markdown-preview-scroll>
         <div className="px-8 py-6">
           {status.kind === "loading" && !renderedContent && (
             <p className="text-[12px] text-muted-foreground">Loading…</p>
