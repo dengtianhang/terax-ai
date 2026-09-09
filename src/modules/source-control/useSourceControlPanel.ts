@@ -599,7 +599,7 @@ export function useSourceControlPanel(
       return;
     }
     if (!summary.repo || !summary.status) {
-      if (summary.isLoading) {
+      if (summary.isLoading && (!repo || !status)) {
         setPanelState("loading");
       }
       return;

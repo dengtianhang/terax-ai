@@ -64,15 +64,15 @@ describe("beginSourceControlRefresh", () => {
     untouched: 42,
   };
 
-  it("clears stale repository data when the context changes repositories", () => {
+  it("keeps existing repository data while the context refreshes", () => {
     expect(beginSourceControlRefresh(loaded, "/new/repo", false)).toEqual({
       contextPath: "/new/repo",
-      repo: null,
-      status: null,
-      hasRepo: false,
+      repo: loaded.repo,
+      status: loaded.status,
+      hasRepo: true,
       isLoading: true,
       localError: null,
-      lastRemoteError: null,
+      lastRemoteError: loaded.lastRemoteError,
       untouched: 42,
     });
   });

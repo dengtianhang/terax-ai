@@ -119,6 +119,15 @@ export type GitPanelSnapshot = {
   status: GitStatusSnapshot | null;
 };
 
+export type GitRepositorySnapshot = {
+  repo: GitRepoInfo;
+  status: GitStatusSnapshot;
+};
+
+export type GitRepositoriesSnapshot = {
+  repositories: GitRepositorySnapshot[];
+};
+
 export type GitDiscardEntry = {
   path: string;
   untracked: boolean;
@@ -260,6 +269,11 @@ export const native = {
     >("shell_bg_list"),
   gitResolveRepo: (cwd: string) =>
     invoke<GitRepoInfo | null>("git_resolve_repo", {
+      cwd,
+      workspace: currentWorkspaceEnv(),
+    }),
+  gitRepositoriesSnapshot: (cwd: string) =>
+    invoke<GitRepositoriesSnapshot>("git_repositories_snapshot", {
       cwd,
       workspace: currentWorkspaceEnv(),
     }),

@@ -19,6 +19,8 @@
 - [x] `REQ-009` 主窗口状态恢复：记录并恢复主窗口位置、尺寸和最大化状态。
 - [x] `REQ-010` 取消最大化后窗口居中。
 - [ ] `REQ-011` 终端和区块支持分区域。
+- [ ] `REQ-013` Terminal 2：重构终端核心并融合 VS Code / Warp 的成熟设计。
+- [x] `REQ-014` 终端选中文本时默认不自动弹出 `Ask Terax`。
 
 ## REQ-001：界面语言切换
 
@@ -149,3 +151,50 @@
 - 背景：启动代理时默认创建多个实例会增加资源和 API 使用量。
 - 目标：启动代理面板默认选中 `1` 个实例，用户可按需选择 `2/3/4` 个实例。
 - 验收标准：打开启动代理面板时默认选中实例 `1`，启动按钮显示“启动 1 个代理”；手动选择其他数量仍正常。
+
+## REQ-013：Terminal 2 终端核心重构
+
+- 状态：实施中（阶段一：进程、buffer、view 边界抽取）
+- 优先级：P1
+- 背景：Terax 作为终端工作台基础模板，需要同时满足文件资源管理、Git、终端、项目工作区和 AI CLI 的长期二次开发需求。当前终端在 xterm.js 之外叠加了 renderer pool、snapshot、DormantRing、block 状态和多层输出处理，导致终端实例生命周期、渲染器生命周期与 PTY 数据流边界过于复杂。安装版与源码版在 Codex TUI 滚动上的差异说明当前架构需要从基础边界重新梳理，而不是继续针对单个 CLI 增加特判。
+- 目标：保留 Terax 工作台和现有跨平台能力，按照 VS Code 的终端实例、PTY 进程和 xterm 生命周期边界重建稳定终端核心，并参考 Warp 的命令区块、滚动和交互体验。
+- 需求：建立 `TerminalSession`、`TerminalProcess`、`TerminalBuffer`、`TerminalView`、`ShellIntegration` 和 `BlockProjection` 的清晰职责边界；默认保证一个逻辑终端会话拥有稳定的终端 buffer；经典终端模式与 block 模式隔离；兼容 PowerShell、CMD、bash、zsh、fish、Claude Code、Codex CLI 及常见 TUI。
+- 范围：终端 PTY、xterm buffer、输入输出链路、resize、scrollback、alternate screen、shell integration、终端分区、block 投影、隐藏 Tab 和恢复策略。
+- 保留：文件资源管理、项目与工作区、Git、Tab、窗口、分区域、设置、Tauri IPC、Rust `portable-pty`、Windows ConPTY、React、xterm.js 和现有 Shell 支持。
+- 暂缓：renderer pool、snapshot/replay、DormantRing、高级 block 虚拟化、WebGL 生命周期优化，以及任何不影响终端正确性的性能优化。
+- 非目标：不直接移植 Warp 的完整渲染器；不为 Codex、Claude 或某个终端版本添加特判；不以修改用户 `$PROFILE`、全局环境变量或项目外配置解决终端兼容性问题。
+- 关联文档：`docs/architecture/terminal-reimplementation.md`
+- 验收标准：
+  - 同一逻辑终端会话在终端切换、窗口调整、分区域和隐藏后不发生 PTY、buffer、ANSI 状态错配。
+  - 普通命令、PowerShell、CMD、bash、zsh、fish、Claude Code、Codex CLI 和常见 alternate-screen TUI 均可正常输入、输出、颜色、滚动、复制和 resize。
+  - normal buffer 的 scrollback 与 alternate buffer 行为符合终端语义，用户滚动后不会被非必要输出强制拉回底部。
+  - 经典终端模式不依赖 block 解析才能正常工作；动态 TUI 不被 block 装饰或快照回放破坏。
+  - 安装版和源码开发版使用同一套终端核心行为，关键不变量有前端和 Rust 测试覆盖。
+  - 终端重构不回归文件资源管理、Git、项目切换、窗口、Tab 和分区域能力。
+
+## REQ-015：工作区展示多个 Git 项目
+
+- 状态：实施中（阶段一：仓库发现与分组展示）
+- 优先级：P1
+- 背景：一个工作区目录可能包含多个独立 Git 项目，当前源代码管理面板只读取当前路径所属的单个仓库。
+- 目标：发现工作区内的独立 Git 仓库，并分别展示仓库路径、分支和变更数量。
+- 范围：本阶段只做仓库发现、状态读取和界面分组；暂不改造暂存、撤销、Diff、提交、推送等操作。
+- 验收标准：
+  - 工作区包含多个 Git 根目录时，每个仓库都单独显示。
+  - 每个仓库显示根目录名称、路径、分支和变更文件数量。
+  - 不同仓库的变更不混在同一个列表中。
+  - 单仓库工作区保持现有显示和操作方式。
+  - `.git`、`node_modules`、`target`、`dist` 等目录不会被递归扫描。
+  - 变更区域支持列表/树形两种视图切换；树形视图按相对路径分层展示文件。
+## REQ-014：终端选中文本时默认不自动弹出 Ask Terax
+
+- 状态：实现中
+- 优先级：P2
+- 背景：终端选中文本准备复制时，自动出现 `Ask Terax` 浮层，会遮挡内容并干扰复制操作。
+- 需求：终端或编辑器选中文本后不自动显示 `Ask Terax`；保留快捷键和命令面板等主动入口。
+- 验收标准：
+  - 终端选中文本后不出现 `Ask Terax` 浮层。
+  - 编辑器选中文本后不出现 `Ask Terax` 浮层。
+  - `ai.askSelection` 快捷键仍可主动提问。
+  - 点击复制、点击空白区域和普通终端操作不被拦截。
+- 验证：本地源码实例人工验证通过；有选区时 `Ctrl+C` 可复制，无选区时 `Ctrl+C` 可中断命令。
