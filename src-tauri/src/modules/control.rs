@@ -120,6 +120,13 @@ impl ControlState {
     }
 }
 
+fn should_try_forward_descriptor<F>(descriptor: &ControlDescriptor, is_alive: F) -> bool
+where
+    F: FnOnce(u32) -> bool,
+{
+    is_alive(descriptor.pid)
+}
+
 pub fn try_forward_open(paths: &[String]) -> bool {
     if paths.is_empty() { return false; }
     let Ok((_, active)) = descriptor_paths() else { return false; };
@@ -134,6 +141,10 @@ pub fn try_forward_open(paths: &[String]) -> bool {
     for descriptor_path in descriptor_paths {
         let Ok(bytes) = std::fs::read(&descriptor_path) else { continue; };
         let Ok(descriptor) = serde_json::from_slice::<ControlDescriptor>(&bytes) else { continue; };
+        if !should_try_forward_descriptor(&descriptor, process_is_alive) {
+            let _ = std::fs::remove_file(&descriptor_path);
+            continue;
+        }
         let Ok(address) = descriptor.address.parse() else { continue; };
         let mut success = true;
         for (index, path) in paths.iter().enumerate() {
@@ -1028,6 +1039,20 @@ mod tests {
 
         remove_own_descriptor(&path, &descriptor.token);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn forwarding_skips_descriptors_for_dead_processes() {
+        let descriptor = ControlDescriptor {
+            protocol: PROTOCOL_VERSION,
+            address: "127.0.0.1:4312".into(),
+            token: "a".repeat(64),
+            pid: 22,
+            app_version: "test".into(),
+        };
+
+        assert!(!should_try_forward_descriptor(&descriptor, |pid| pid != 22));
+        assert!(should_try_forward_descriptor(&descriptor, |pid| pid == 22));
     }
 
     #[cfg(unix)]
