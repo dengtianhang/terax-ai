@@ -209,8 +209,9 @@ function buildTreeRows(
 }
 function upstreamBadgeLabel(
   upstream: string | null | undefined,
+  translate: (text: string) => string,
 ): string {
-  if (!upstream) return "无上游";
+  if (!upstream) return translate("No upstream");
   return upstream;
 }
 
@@ -254,7 +255,7 @@ function RepositoryPicker({
   if (!selected) return null;
   const name = basename(selected.repo.repoRoot);
   const branch = selected.status.isDetached
-    ? tt("detached")
+    ? "detached"
     : selected.status.branch;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -273,7 +274,12 @@ function RepositoryPicker({
           <span className="text-muted-foreground/60">/</span>
           <span className="max-w-32 truncate">{branch}</span>
           <span className="text-muted-foreground/70">({repositories.length})</span>
-          <HugeiconsIcon icon={ArrowDown01Icon} size={11} strokeWidth={1.8} className="shrink-0 text-muted-foreground" />
+          <HugeiconsIcon
+            icon={ArrowDown01Icon}
+            size={11}
+            strokeWidth={1.8}
+            className="shrink-0 text-muted-foreground"
+          />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
@@ -301,8 +307,8 @@ function RepositoryPicker({
                   className="truncate text-[10px] text-muted-foreground"
                   title={repo.repoRoot}
                 >
-                  {status.isDetached ? "游离状态" : status.branch} ·{" "}
-                  {status.changedFiles.length} changes
+                  {status.isDetached ? tt("detached") : status.branch} ·{" "}
+                  {status.changedFiles.length} {tt("Changes")}
                 </span>
               </div>
             </DropdownMenuItem>
@@ -452,7 +458,8 @@ function BranchDropdown({
         {loading ? (
           <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
             <Spinner className="size-3" />
-            Loading branches…</div>
+            Loading branches…
+          </div>
         ) : error ? (
           <div className="px-3 py-3 text-[11px] leading-snug text-destructive">
             {error}
@@ -575,9 +582,9 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   const panelState = fixedTargetPending ? "loading" : scm.panelState;
   const isRefreshing = panelState === "loading";
   const repoLabel = useMemo(() => {
-    if (fixedTargetPending) return tt("Loading");
-    if (!scm.status) return tt("Source Control");
-    return scm.status.isDetached ? "游离状态" : scm.status.branch;
+    if (fixedTargetPending) return "Loading";
+    if (!scm.status) return "Source Control";
+    return scm.status.isDetached ? "detached" : scm.status.branch;
   }, [fixedTargetPending, scm.status]);
 
   const commitShortcut = IS_MAC ? "⌘↩" : "Ctrl+Enter";
@@ -588,24 +595,24 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     !fixedTargetPending &&
     !scm.actionBusy;
   const commitDisabledReason = scm.actionBusy
-    ? tt("Wait for the current Git action to finish")
+    ? "Wait for the current Git action to finish."
     : scm.stagedEntries.length === 0
-      ? tt("Stage changes to enable commit")
+      ? "Stage changes to enable commit."
       : scm.commitMessage.trim().length === 0
-        ? tt("Enter a commit message to enable commit")
+        ? "Enter a commit message to enable commit."
         : null;
   const commitHint = canCommit
     ? `Commit with ${commitShortcut}.`
     : (commitDisabledReason ?? `Commit with ${commitShortcut}.`);
-  const pushHint = scm.pushHint ?? tt("Push is unavailable right now");
+  const pushHint = scm.pushHint ?? "Push is unavailable right now.";
   const pushDisabledReason = fixedTargetPending
-    ? tt("Wait for the selected repository to finish loading")
+    ? "Wait for the selected repository to finish loading."
     : scm.actionBusy
-      ? tt("Wait for the current Git action to finish")
+      ? "Wait for the current Git action to finish."
       : pushHint;
   const stagedCount = scm.stagedEntries.length;
   const changedCount = scm.fileEntries.length;
-  const pushStatusLabel = upstreamBadgeLabel(scm.status?.upstream);
+  const pushStatusLabel = upstreamBadgeLabel(scm.status?.upstream, tt);
   const hasUpstream = !!scm.status?.upstream;
   const isDiverged =
     !!scm.status && scm.status.ahead > 0 && scm.status.behind > 0;
@@ -908,7 +915,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <IconActionButton
-              label={fetchBusy ? tt("Fetching…") : tt("Fetch from remote")}
+              label={fetchBusy ? "Fetching…" : "Fetch from remote"}
               disabled={!canFetch}
               onClick={handleFetch}
               side="bottom"
@@ -926,16 +933,14 @@ export const SourceControlPanel = memo(function SourceControlPanel({
             <IconActionButton
               label={
                 pullBusy
-                  ? tt("Pulling…")
+                  ? "Pulling…"
                   : isDiverged
-                    ? tt("Branch diverged — resolve in terminal")
+                    ? "Branch diverged — resolve in terminal"
                     : !hasUpstream
                       ? tt("No upstream configured")
                       : (scm.status?.behind ?? 0) === 0
-                        ? tt("Already up to date")
-                          : tt(
-                            `Pull ${scm.status?.behind ?? 0} commits (fast-forward)`,
-                          )
+                        ? "Already up to date"
+                        : `Pull ${scm.status?.behind ?? 0} commits (fast-forward)`
               }
               disabled={!canPull}
               onClick={handlePull}
@@ -952,7 +957,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               )}
             </IconActionButton>
             <IconActionButton
-              label={tt("Refresh source control")}
+              label="Refresh source control"
               disabled={isRefreshing || !!scm.actionBusy}
               onClick={handleRefresh}
               side="bottom"
@@ -1002,14 +1007,14 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         {panelState === "no-repo" ? (
           <PanelCenter
             title={tt("No repository")}
-            body="当前工作区不在 Git 仓库中。"
+            body="The active workspace is not inside a Git repository."
           />
         ) : null}
 
         {panelState === "error" ? (
           <PanelCenter
             title={tt("Source control error")}
-            body={scm.statusError ?? tt("Unknown source control error")}
+            body={scm.statusError ?? "Unknown source control error"}
             action={
               <Button size="sm" onClick={() => void scm.refresh()}>
                 {tt("Retry")}
@@ -1056,7 +1061,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        aria-label={"暂存更改后生成提交信息"}
+                        aria-label={`${scm.generateCommitMessageHint} (${generateShortcut})`}
                         disabled={!scm.canGenerateCommitMessage}
                         onClick={() => void scm.generateCommitMessage()}
                         className={cn(
@@ -1290,11 +1295,17 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
       <div className="flex size-8 items-center justify-center rounded-full border border-border/55 text-muted-foreground">
-        <HugeiconsIcon icon={CheckmarkCircle01Icon} size={16} strokeWidth={1.6} />
+        <HugeiconsIcon
+          icon={CheckmarkCircle01Icon}
+          size={16}
+          strokeWidth={1.6}
+        />
       </div>
-      <div className="text-[12px] font-medium text-foreground">工作区干净</div>
+      <div className="text-[12px] font-medium text-foreground">
+        Working tree clean
+      </div>
       <div className="text-[10.5px] leading-snug text-muted-foreground">
-        位于 <span className="font-mono text-foreground/80">{repoLabel}</span>
+        on <span className="font-mono text-foreground/80">{repoLabel}</span>
       </div>
     </div>
   );
@@ -1343,9 +1354,9 @@ function DivergedBanner() {
       />
       <span className="min-w-0 flex-1 truncate">
         <span className="font-medium text-foreground/85">
-          分支与上游分叉
+          Diverged from upstream
         </span>
-        <span className="ml-1 opacity-75">�?resolve in terminal</span>
+        <span className="ml-1 opacity-75">— resolve in terminal</span>
       </span>
     </div>
   );
@@ -1365,7 +1376,7 @@ function ListHeader({
   return (
     <div className="flex h-7 items-center gap-2 px-3">
       <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
-        {"更改"}
+        {tt("Changes")}
       </span>
       <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
         {row.count}
@@ -1480,7 +1491,7 @@ const EntryRow = memo(function EntryRow({
     ? joinPath(repoRoot.replace(/\\/g, "/"), entry.path.replace(/\\/g, "/"))
     : null;
   const isDeleted = entry.statusCode === "D";
-  const revealLabel = IS_MAC ? "Reveal in Finder" : tt("Reveal in File Manager");
+  const revealLabel = IS_MAC ? "Reveal in Finder" : "Reveal in File Manager";
 
   return (
     <ContextMenu>
@@ -1548,7 +1559,7 @@ const EntryRow = memo(function EntryRow({
           {showDiscard ? (
             <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 data-[focused=true]:opacity-100 data-[selected=true]:opacity-100">
               <IconActionButton
-                label={`${tt("Discard")} ${entry.path}`}
+                label={`Discard ${entry.path}`}
                 disabled={disabled}
                 side="top"
                 onClick={() => onDiscardFile(entry)}
@@ -1591,14 +1602,14 @@ const EntryRow = memo(function EntryRow({
             void onSelectFile(entry);
           }}
         >
-          {"打开差异"}
+          {tt("Open Diff")}
         </ContextMenuItem>
         {!isDeleted && onOpenFile && absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => onOpenFile(absolutePath)}
           >
-            {"打开文件"}
+            {tt("Open File")}
           </ContextMenuItem>
         ) : null}
 
@@ -1610,7 +1621,7 @@ const EntryRow = memo(function EntryRow({
           disabled={disabled}
           onSelect={() => void onToggleStageFile(entry)}
         >
-          {entry.checkState === "checked" ? tt("Unstage") : tt("Stage")}
+          {tt(entry.checkState === "checked" ? "Unstage" : "Stage")}
         </ContextMenuItem>
         {entry.unstaged ? (
           <ContextMenuItem
@@ -1630,18 +1641,18 @@ const EntryRow = memo(function EntryRow({
           className={COMPACT_ITEM}
           onSelect={() => void copyToClipboard(entry.path.replace(/\\/g, "/"))}
         >
-          {"复制相对路径"}
+          {tt("Copy Relative Path")}
         </ContextMenuItem>
         {absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => void copyToClipboard(absolutePath)}
           >
-            {"复制绝对路径"}
+            {tt("Copy Absolute Path")}
           </ContextMenuItem>
         ) : null}
 
-        {/* Reveal in Finder �?only for existing files */}
+        {/* Reveal in Finder — only for existing files */}
         {!isDeleted && absolutePath ? (
           <>
             <ContextMenuSeparator />
@@ -1649,7 +1660,7 @@ const EntryRow = memo(function EntryRow({
               className={COMPACT_ITEM}
               onSelect={() => void revealInFinder(absolutePath)}
             >
-              {revealLabel}
+              {tt(revealLabel)}
             </ContextMenuItem>
           </>
         ) : null}
@@ -1674,8 +1685,7 @@ function IconActionButton({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span className="inline-flex">
-          <Button
+        <Button
           size="icon-sm"
           variant="ghost"
           className="size-6 p-3 cursor-pointer rounded-md text-muted-foreground hover:text-foreground disabled:cursor-not-allowed"
@@ -1684,8 +1694,7 @@ function IconActionButton({
           onClick={onClick}
         >
           {children}
-          </Button>
-        </span>
+        </Button>
       </TooltipTrigger>
       <TooltipContent
         side={side}
