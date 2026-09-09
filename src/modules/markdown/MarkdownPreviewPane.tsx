@@ -1,7 +1,4 @@
-import {
-  MarkdownCodeBlock,
-  MarkdownInlineCode,
-} from "@/components/ai-elements/markdown-code";
+import { MarkdownInlineCode } from "@/components/ai-elements/markdown-code";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/modules/explorer/lib/contextActions";
 import {
@@ -20,8 +17,16 @@ import {
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
-import { defaultRehypePlugins, Streamdown, type Components } from "streamdown";
+import { createMathPlugin } from "@streamdown/math";
+import { mermaid } from "@streamdown/mermaid";
+import {
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
+  Streamdown,
+  type Components,
+} from "streamdown";
 import { MarkdownLink } from "./MarkdownLink";
+import { remarkTyporaExtensions } from "./markdown-extensions";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
 
 type ReadResult =
@@ -93,6 +98,13 @@ function imageDataUrl(bytes: number[], mime: string) {
   return `data:${mime};base64,${btoa(binary)}`;
 }
 const markdownRehypePlugins = [defaultRehypePlugins.raw];
+const markdownMath = createMathPlugin({ singleDollarTextMath: true });
+const markdownPlugins = { math: markdownMath, mermaid };
+const markdownRemarkPlugins = [
+  defaultRemarkPlugins.gfm,
+  defaultRemarkPlugins.codeMeta,
+  remarkTyporaExtensions,
+];
 function resolveMarkdownImagePath(source: string, markdownPath: string) {
   const decoded = decodeURIComponent(source.split(/[?#]/, 1)[0]);
   if (/^(?:https?:|data:|blob:|asset:)/i.test(decoded)) return null;
@@ -568,7 +580,6 @@ export function MarkdownPreviewPane({
               components={
                 {
                   a: MarkdownLink,
-                  code: MarkdownCodeBlock as Components["code"],
                   inlineCode: MarkdownInlineCode as Components["inlineCode"],
                   img: (props) => (
                     <MarkdownImage
@@ -581,6 +592,8 @@ export function MarkdownPreviewPane({
               }
               mode="static"
               parseIncompleteMarkdown={false}
+              plugins={markdownPlugins}
+              remarkPlugins={markdownRemarkPlugins}
               rehypePlugins={markdownRehypePlugins}
               linkSafety={{ enabled: false }}
               urlTransform={(url) =>
