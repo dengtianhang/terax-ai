@@ -136,11 +136,11 @@ pub async fn fs_read_binary(
 ) -> Result<Vec<u8>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let target = resolve_path(&path, &workspace);
-    let meta = fs::metadata(&target).map_err(|e| e.to_string())?;
+    let meta = retry_sharing_violation(|| fs::metadata(&target)).map_err(|e| e.to_string())?;
     if meta.len() > FORCE_MAX_READ_BYTES {
         return Err(format!("file exceeds {} MB", FORCE_MAX_READ_BYTES / 1024 / 1024));
     }
-    fs::read(&target).map_err(|e| e.to_string())
+    retry_sharing_violation(|| fs::read(&target)).map_err(|e| e.to_string())
 }
 #[derive(Serialize, Clone)]
 struct FileWrittenEvent {
@@ -234,6 +234,31 @@ pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<Fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_stops_after_the_first_non_sharing_error() {
+        let mut attempts = 0;
+        let error: std::io::Result<()> = retry_sharing_violation(|| {
+            attempts += 1;
+            Err(std::io::Error::other("not a sharing violation"))
+        });
+
+        assert!(error.is_err());
+        assert_eq!(attempts, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_retries_until_the_limit() {
+        let mut attempts = 0;
+        let error: std::io::Result<()> = retry_sharing_violation(|| {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(32))
+        });
+
+        assert!(error.is_err());
+        assert_eq!(attempts, SHARING_RETRY_COUNT + 1);
+    }
 
     #[test]
     fn read_file_classifies_utf8_as_text() {
