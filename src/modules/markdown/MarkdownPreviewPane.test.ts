@@ -15,6 +15,11 @@ const streamdownMatch = src.match(/<Streamdown[\s\S]*?<\/Streamdown>/);
 const streamdownJsx = streamdownMatch?.[0] ?? "";
 
 describe("MarkdownPreviewPane Streamdown configuration", () => {
+  it("keeps the existing preview tree while refreshed content is prepared", () => {
+    expect(streamdownJsx).not.toContain("key={renderedContent}");
+    expect(src).toContain("setRenderedContent(result.content)");
+  });
+
   it("renders complete markdown files in static mode", () => {
     expect(streamdownJsx).toMatch(/mode="static"/);
   });
