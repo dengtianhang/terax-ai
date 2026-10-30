@@ -1,4 +1,4 @@
-import { MarkdownCode } from "@/components/ai-elements/markdown-code";
+import { MarkdownCode, markdownCodeText } from "@/components/ai-elements/markdown-code";
 import "katex/dist/katex.min.css";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/modules/explorer/lib/contextActions";
@@ -27,6 +27,7 @@ import {
   type Components,
 } from "streamdown";
 import { MarkdownLink } from "./MarkdownLink";
+import { MarkdownMermaid } from "./MarkdownMermaid";
 import {
   isSafeMarkdownUrl,
   normalizeMarkdownUrl,
@@ -85,7 +86,11 @@ const imageMimeTypes: Record<string, string> = {
 };
 
 const markdownMath = createMathPlugin({ singleDollarTextMath: true });
-const markdownPlugins = { math: markdownMath, mermaid };
+const markdownPlugins = {
+  math: markdownMath,
+  mermaid,
+  renderers: [{ language: "mermaid", component: MarkdownMermaid }],
+};
 const markdownRemarkPlugins = [
   defaultRemarkPlugins.gfm,
   defaultRemarkPlugins.codeMeta,
@@ -100,6 +105,18 @@ function imageDataUrl(bytes: number[], mime: string): string {
     binary += String.fromCharCode(...bytes.slice(index, index + chunkSize));
   }
   return `data:${mime};base64,${btoa(binary)}`;
+}
+
+function markdownCode({
+  children,
+  className,
+  ...props
+}: ComponentProps<"code">) {
+  const language = className?.match(/language-(\\w+)/)?.[1];
+  if (language?.toLowerCase() === "mermaid") {
+    return <MarkdownMermaid code={markdownCodeText(children)} />;
+  }
+  return <MarkdownCode className={className} {...props}>{children}</MarkdownCode>;
 }
 
 function markdownInlineCode({
@@ -488,7 +505,7 @@ export function MarkdownPreviewPane({
               components={
                 {
                   a: MarkdownLink,
-                  code: MarkdownCode,
+                  code: markdownCode,
                   inlineCode: markdownInlineCode,
                   img: (props) => (
                     <MarkdownImage
