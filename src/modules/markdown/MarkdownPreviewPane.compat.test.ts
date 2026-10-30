@@ -18,15 +18,16 @@ describe("MarkdownPreviewPane local compatibility contract", () => {
   });
 
   it("watches the Markdown file and reloads only matching external changes", () => {
-    expect(source).toContain("watchAdd");
+    expect(source).toContain("watchAdd([directory], [path])");
     expect(source).toContain("listenFsChanged");
-    expect(source).toContain("watchRemove");
-    expect(source).toContain("normalizedPath");
+    expect(source).toContain("watchRemove([directory], [path])");
+    expect(source).toContain('setRenderedContent("")');
   });
 
   it("resolves local image assets through workspace-aware paths", () => {
     expect(source).toContain("resolveMarkdownImagePath");
-    expect(source).toContain('convertFileSrc(target, "asset")');
     expect(source).toContain("isSafeMarkdownUrl");
+    expect(source).not.toContain('convertFileSrc(target, "asset")');
+    expect(source).not.toContain("setFallbackUrl(assetUrl)");
   });
 });

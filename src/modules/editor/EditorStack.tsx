@@ -73,6 +73,15 @@ export function EditorStack({
 
   useEffect(() => {
     const live = new Set(editors.map((tab) => tab.id));
+    for (const id of refCallbacks.current.keys()) {
+      if (!live.has(id)) refCallbacks.current.delete(id);
+    }
+    for (const id of dirtyCallbacks.current.keys()) {
+      if (!live.has(id)) dirtyCallbacks.current.delete(id);
+    }
+    for (const id of closeCallbacks.current.keys()) {
+      if (!live.has(id)) closeCallbacks.current.delete(id);
+    }
     setSplitRoots((current) => {
       const next = new Set([...current].filter((id) => live.has(id)));
       return next.size === current.size ? current : next;

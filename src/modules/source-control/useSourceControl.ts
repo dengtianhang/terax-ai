@@ -360,6 +360,7 @@ export function useSourceControl(
                 ...current,
                 repo: null,
                 status: null,
+                repositories: [],
                 hasRepo: false,
                 isLoading: false,
                 localError: null,
@@ -437,6 +438,7 @@ export function useSourceControl(
         setState((current) => ({
           ...current,
           repo: null,
+          repositories: [],
           hasRepo: false,
           status: null,
           isLoading: false,

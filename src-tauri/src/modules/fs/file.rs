@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-use std::{fs, io::Write};
+use std::{fs, io::{Read, Write}};
 
 use serde::Serialize;
 use tauri::{Emitter, Manager};
@@ -84,12 +84,21 @@ pub async fn fs_read_binary(
     .await
 }
 
-fn read_binary_sync(p: &Path) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
-    if meta.len() > MAX_READ_BYTES {
-        return Err(format!("file exceeds binary preview limit: {} bytes", meta.len()));
+fn read_binary_reader<R: Read>(reader: R) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_READ_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err("file exceeds binary preview limit".to_string());
     }
-    fs::read(p).map_err(|e| e.to_string())
+    Ok(bytes)
+}
+
+fn read_binary_sync(p: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(p).map_err(|e| e.to_string())?;
+    read_binary_reader(file)
 }
 fn read_binary_authorized_sync(
     path: &Path,
@@ -315,6 +324,13 @@ mod tests {
         std::fs::write(&file, b"PNG").unwrap();
         let registry = WorkspaceRegistry::default();
         assert!(read_binary_authorized_sync(&file, &registry).is_err());
+    }
+
+    #[test]
+    fn bounded_binary_reader_rejects_content_over_limit() {
+        let bytes = vec![1u8; (MAX_READ_BYTES + 1) as usize];
+        let error = read_binary_reader(std::io::Cursor::new(bytes)).unwrap_err();
+        assert!(error.contains("binary preview limit"));
     }
 
     #[test]

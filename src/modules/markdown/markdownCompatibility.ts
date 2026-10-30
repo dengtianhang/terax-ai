@@ -19,7 +19,13 @@ export function resolveMarkdownImagePath(
   source: string,
   markdownPath: string,
 ): string | null {
-  const decoded = decodeURIComponent(source.split(/[?#]/, 1)[0]);
+  const encoded = source.split(/[?#]/, 1)[0];
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    decoded = encoded;
+  }
   if (/^(?:https?:|data:|blob:|asset:)/i.test(decoded)) return null;
   if (
     /^[a-z]:[\\/]/i.test(decoded) ||

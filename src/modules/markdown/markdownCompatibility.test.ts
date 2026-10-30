@@ -37,6 +37,12 @@ describe("markdown local image path resolution", () => {
     ).toBe("C:/assets/my image.png");
   });
 
+  it("keeps malformed percent escapes as a safe raw relative path", () => {
+    expect(resolveMarkdownImagePath("%ZZ.png", "C:/docs/readme.md")).toBe(
+      "C:/docs/%ZZ.png",
+    );
+  });
+
   it("preserves absolute paths and rejects remote/data URLs", () => {
     expect(resolveMarkdownImagePath("D:/assets/image.png", "C:/docs/readme.md")).toBe(
       "D:/assets/image.png",

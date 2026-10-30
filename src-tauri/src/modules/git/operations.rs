@@ -154,17 +154,36 @@ pub fn repositories_snapshot(
     Ok(GitRepositoriesSnapshot { repositories })
 }
 
+const MAX_REPOSITORY_DISCOVERY_DEPTH: usize = 32;
+const MAX_REPOSITORY_DISCOVERY_ENTRIES: usize = 50_000;
+
 fn discover_git_roots(path: &Path, roots: &mut Vec<PathBuf>) {
+    discover_git_roots_bounded(path, roots, 0);
+}
+
+fn discover_git_roots_bounded(path: &Path, roots: &mut Vec<PathBuf>, depth: usize) {
+    if depth > MAX_REPOSITORY_DISCOVERY_DEPTH {
+        return;
+    }
     if path.join(".git").exists() {
         roots.push(path.to_path_buf());
     }
     let Ok(entries) = std::fs::read_dir(path) else {
         return;
     };
-    for entry in entries.flatten() {
+    for (index, entry) in entries.flatten().enumerate() {
+        if index >= MAX_REPOSITORY_DISCOVERY_ENTRIES {
+            break;
+        }
         let child = entry.path();
-        if child.is_dir() && !should_skip_discovery_dir(&child) {
-            discover_git_roots(&child, roots);
+        let Ok(metadata) = std::fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if metadata.file_type().is_dir()
+            && !metadata.file_type().is_symlink()
+            && !should_skip_discovery_dir(&child)
+        {
+            discover_git_roots_bounded(&child, roots, depth + 1);
         }
     }
 }
@@ -1315,6 +1334,20 @@ mod tests {
             .map(|path| path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
             .collect();
         assert_eq!(names, vec!["app", "packages/nested"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn discovery_skips_symlink_directories() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside.path().join(".git")).unwrap();
+        symlink(outside.path(), root.join("linked")).unwrap();
+
+        let mut roots = Vec::new();
+        discover_git_roots(root, &mut roots);
+        assert!(roots.is_empty());
     }
     #[test]
     fn looks_like_no_head_recognizes_phrases() {

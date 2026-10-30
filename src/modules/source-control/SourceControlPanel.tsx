@@ -601,11 +601,11 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
   const handleFetch = useCallback(() => {
     void panelSourceControl.runRemoteAction("fetch");
-  }, [sourceControl]);
+  }, [panelSourceControl]);
 
   const handlePull = useCallback(() => {
     void panelSourceControl.runRemoteAction("pull");
-  }, [sourceControl]);
+  }, [panelSourceControl]);
 
   const rows = useMemo<RowDescriptor[]>(() => {
     const result: RowDescriptor[] = [];

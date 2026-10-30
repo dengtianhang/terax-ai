@@ -14,7 +14,7 @@ import {
   watchAdd,
   watchRemove,
 } from "@/modules/explorer/lib/watch";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { createMathPlugin } from "@streamdown/math";
@@ -141,7 +141,6 @@ function MarkdownImage({
   const mime = target
     ? imageMimeTypes[target.split(".").pop()?.toLowerCase() ?? ""]
     : undefined;
-  const assetUrl = target ? convertFileSrc(target, "asset") : null;
   const copyTargets = src
     ? /^https?:/i.test(src)
       ? { kind: "remote" as const, url: src }
@@ -203,16 +202,6 @@ function MarkdownImage({
     setImageUrl(null);
     setFallbackUrl(null);
     setImageFailed(false);
-    report({
-      phase: "asset",
-      source: String(src),
-      target,
-      workspace: JSON.stringify(currentWorkspaceEnv()),
-      status: "loaded",
-      mime,
-      urlType: "asset",
-      url: assetUrl ?? undefined,
-    });
     void invoke<number[]>("fs_read_binary", {
       path: target,
       workspace: currentWorkspaceEnv(),
@@ -233,8 +222,7 @@ function MarkdownImage({
       })
       .catch((error) => {
         if (cancelled) return;
-        if (assetUrl) setFallbackUrl(assetUrl);
-        else setImageFailed(true);
+        setImageFailed(true);
         report({
           phase: "read",
           source: String(src),
@@ -248,7 +236,7 @@ function MarkdownImage({
     return () => {
       cancelled = true;
     };
-  }, [src, markdownPath, target, mime, assetUrl, report]);
+  }, [src, markdownPath, target, mime, report]);
 
   if (imageFailed) {
     return (
@@ -290,7 +278,7 @@ function MarkdownImage({
             setImageFailed(true);
             setImageUrl(null);
             setFallbackUrl(null);
-            if (!target || !mime || fallbackUrl) return;
+            if (!target || !mime) return;
             report({
               source: String(src),
               target,
@@ -299,25 +287,8 @@ function MarkdownImage({
               phase: "render",
               mime,
               currentSrc: event.currentTarget.currentSrc,
-              error: "asset image load failed; trying IPC data URL",
+              error: "image render failed",
             });
-            void invoke<number[]>("fs_read_binary", {
-              path: target,
-              workspace: currentWorkspaceEnv(),
-            })
-              .then((bytes) => imageDataUrl(bytes, mime))
-              .then((dataUrl) => setFallbackUrl(dataUrl))
-              .catch((error) =>
-                report({
-                  source: String(src),
-                  target,
-                  workspace: JSON.stringify(currentWorkspaceEnv()),
-                  status: "failed",
-                  phase: "read",
-                  mime,
-                  error: String(error),
-                }),
-              );
           }}
           onLoad={(event) => {
             setImageFailed(false);
@@ -400,7 +371,7 @@ export function MarkdownPreviewPane({
     if (content !== undefined) return;
     const directory = parentDir(path);
     const normalizedPath = path.replace(/\\/g, "/").toLowerCase();
-    watchAdd([directory]);
+    watchAdd([directory], [path]);
     let alive = true;
     let unlisten: (() => void) | undefined;
     void listenFsChanged((paths) => {
@@ -420,13 +391,16 @@ export function MarkdownPreviewPane({
     return () => {
       alive = false;
       unlisten?.();
-      watchRemove([directory]);
+      watchRemove([directory], [path]);
     };
   }, [content, path, reload]);
 
   const previewContent = content ?? (status.kind === "ready" ? status.content : undefined);
   useEffect(() => {
-    if (previewContent === undefined) return;
+    if (previewContent === undefined) {
+      setRenderedContent("");
+      return;
+    }
     setImageDiagnostics([]);
     setImageDiagnosticsOpen(false);
     setRenderedContent(prepareMarkdownContent(previewContent));
