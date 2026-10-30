@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
@@ -9,8 +9,9 @@ use crate::modules::git::process::{
 };
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
-    GitDiffContentResult, GitDiffResult, GitLogEntry, GitOutput, GitPanelSnapshot, GitPushResult,
-    GitRepoInfo, GitStatusSnapshot, TextSource, DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
+    GitDiffContentResult, GitDiffResult, GitLogEntry, GitOutput, GitPanelSnapshot,
+    GitPushResult, GitRepoInfo, GitRepositoriesSnapshot, GitRepositorySnapshot, GitStatusSnapshot,
+    TextSource, DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
 };
 use crate::modules::git::untracked;
 use crate::modules::git::utils::{
@@ -117,6 +118,63 @@ pub fn panel_snapshot(
     })
 }
 
+pub fn repositories_snapshot(
+    registry: &WorkspaceRegistry,
+    cwd: &str,
+    workspace: &WorkspaceEnv,
+) -> Result<GitRepositoriesSnapshot> {
+    let cwd = canonical_dir(registry, cwd, workspace)?;
+    if !registry.is_authorized(&cwd.local_path) {
+        return Err(GitError::PathOutsideWorkspace(cwd.local_path));
+    }
+    ensure_git_available(&cwd.workspace)?;
+    let mut roots = Vec::new();
+    discover_git_roots(&cwd.local_path, &mut roots);
+    roots.sort_by(|left, right| left.to_string_lossy().cmp(&right.to_string_lossy()));
+    let mut repositories = Vec::new();
+    for root in roots {
+        let root_text = root.to_string_lossy().to_string();
+        let Ok(resolved) = canonical_dir(registry, &root_text, workspace) else {
+            continue;
+        };
+        if !registry.is_authorized(&resolved.local_path) {
+            continue;
+        }
+        let Ok(status) = status_inner(&resolved) else {
+            continue;
+        };
+        let repo = GitRepoInfo {
+            repo_root: resolved.git_path.clone(),
+            branch: status.branch.clone(),
+            upstream: status.upstream.clone(),
+            is_detached: status.is_detached,
+        };
+        repositories.push(GitRepositorySnapshot { repo, status });
+    }
+    Ok(GitRepositoriesSnapshot { repositories })
+}
+
+fn discover_git_roots(path: &Path, roots: &mut Vec<PathBuf>) {
+    if path.join(".git").exists() {
+        roots.push(path.to_path_buf());
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let child = entry.path();
+        if child.is_dir() && !should_skip_discovery_dir(&child) {
+            discover_git_roots(&child, roots);
+        }
+    }
+}
+
+fn should_skip_discovery_dir(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(".git" | "node_modules" | "target" | "dist" | "build" | ".next" | ".venv")
+    )
+}
 pub fn status(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -1240,6 +1298,24 @@ mod tests {
         assert_eq!(status_label_for('X'), "Status X");
     }
 
+    #[test]
+    fn discovers_nested_repositories_but_skips_build_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/.git")).unwrap();
+        std::fs::create_dir_all(root.join("packages/nested/.git")).unwrap();
+        std::fs::create_dir_all(root.join("target/ignored/.git")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/ignored/.git")).unwrap();
+
+        let mut roots = Vec::new();
+        discover_git_roots(root, &mut roots);
+
+        let names: Vec<_> = roots
+            .iter()
+            .map(|path| path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(names, vec!["app", "packages/nested"]);
+    }
     #[test]
     fn looks_like_no_head_recognizes_phrases() {
         let mk = |s: &str| GitOutput {

@@ -37,7 +37,7 @@ import {
 } from "@/components/ui/tooltip";
 import { IS_MAC } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { type GitBranchEntry, native } from "@/modules/ai/lib/native";
+import { type GitBranchEntry, type GitRepositorySnapshot, native } from "@/modules/ai/lib/native";
 import {
   copyToClipboard,
   revealInFinder,
@@ -86,6 +86,11 @@ import {
   type CheckState,
   type SourceControlFileEntry,
 } from "./useSourceControlPanel";
+import {
+  nextExpandedRepository,
+  shouldShowRepositoryDetail,
+} from "./repositoryOverview";
+import { useRepositorySourceControl } from "./useRepositorySourceControl";
 
 type Props = {
   open: boolean;
@@ -387,6 +392,69 @@ function BranchDropdown({
   );
 }
 
+function RepositoryOverview({
+  repositories,
+  selectedRoot,
+  onSelect,
+}: {
+  repositories: GitRepositorySnapshot[];
+  selectedRoot: string | null;
+  onSelect: (repoRoot: string) => void;
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const showDetails = shouldShowRepositoryDetail(repositories.length, expanded);
+  if (repositories.length < 2) return null;
+  return (
+    <section className="border-b border-border/60 px-3 py-2" aria-label="Repositories">
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        Repositories ({repositories.length})
+      </div>
+      <div className="space-y-1">
+        {repositories.map(({ repo, status }) => {
+          const isExpanded = expanded.has(repo.repoRoot);
+          const isSelected = selectedRoot === repo.repoRoot;
+          return (
+            <div key={repo.repoRoot} className="rounded border border-border/60">
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                className={`flex w-full items-center gap-2 px-2 py-1.5 text-left text-[11px] hover:bg-foreground/[0.045] ${isSelected ? "bg-foreground/[0.06]" : ""}`}
+                onClick={() => {
+                  setExpanded((current) =>
+                    nextExpandedRepository(current, repo.repoRoot),
+                  );
+                  onSelect(repo.repoRoot);
+                }}
+              >
+                <span className="w-3 text-muted-foreground">{isExpanded ? "▾" : "▸"}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {basename(repo.repoRoot)}
+                </span>
+                <span className="text-muted-foreground">
+                  {status.isDetached ? "detached" : status.branch}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {status.changedFiles.length}
+                </span>
+              </button>
+              {isExpanded && showDetails && (
+                <div className="border-t border-border/50 px-7 py-1.5 text-[10px] text-muted-foreground">
+                  <div className="truncate" title={repo.repoRoot}>{repo.repoRoot}</div>
+                  <div>
+                    {status.ahead > 0 ? `↑${status.ahead} ` : ""}
+                    {status.behind > 0 ? `↓${status.behind}` : ""}
+                    {!status.ahead && !status.behind ? "Up to date" : ""}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export const SourceControlPanel = memo(function SourceControlPanel({
   open,
   sourceControl,
@@ -397,7 +465,25 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   repositoryTarget,
   onFollowRepositoryContext,
 }: Props) {
-  const scm = useSourceControlPanel(open, sourceControl, onOpenDiff);
+  const [selectedRepoRoot, setSelectedRepoRoot] = useState<string | null>(null);
+  const repositorySnapshots = sourceControl.repositories;
+  const effectiveSelectedRoot =
+    repositorySnapshots.length > 1
+      ? selectedRepoRoot ?? sourceControl.repo?.repoRoot ?? repositorySnapshots[0]?.repo.repoRoot ?? null
+      : null;
+  const selectedSnapshot = repositorySnapshots.find(
+    ({ repo }) => repo.repoRoot === effectiveSelectedRoot,
+  );
+  const repositorySourceControl = useRepositorySourceControl(
+    effectiveSelectedRoot ?? "",
+    selectedSnapshot,
+    repositorySnapshots,
+  );
+  const panelSourceControl =
+    repositorySnapshots.length > 1 && selectedSnapshot
+      ? repositorySourceControl
+      : sourceControl;
+  const scm = useSourceControlPanel(open, panelSourceControl, onOpenDiff);
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -414,9 +500,9 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
   const fixedTargetPending = repositoryTargetIsPending({
     target: repositoryTarget,
-    loadedContextPath: sourceControl.contextPath,
-    loadedRepoRoot: sourceControl.repo?.repoRoot ?? null,
-    isLoading: sourceControl.isLoading,
+    loadedContextPath: panelSourceControl.contextPath,
+    loadedRepoRoot: panelSourceControl.repo?.repoRoot ?? null,
+    isLoading: panelSourceControl.isLoading,
   });
   const panelState = fixedTargetPending ? "loading" : scm.panelState;
   const isRefreshing = panelState === "loading";
@@ -463,12 +549,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     !isDiverged &&
     !fixedTargetPending &&
     !scm.actionBusy &&
-    !sourceControl.busyAction;
+    !panelSourceControl.busyAction;
   const canFetch =
     hasUpstream &&
     !fixedTargetPending &&
     !scm.actionBusy &&
-    !sourceControl.busyAction;
+    !panelSourceControl.busyAction;
 
   const footerFeedback = useMemo(() => {
     if (scm.actionError)
@@ -514,11 +600,11 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [scm]);
 
   const handleFetch = useCallback(() => {
-    void sourceControl.runRemoteAction("fetch");
+    void panelSourceControl.runRemoteAction("fetch");
   }, [sourceControl]);
 
   const handlePull = useCallback(() => {
-    void sourceControl.runRemoteAction("pull");
+    void panelSourceControl.runRemoteAction("pull");
   }, [sourceControl]);
 
   const rows = useMemo<RowDescriptor[]>(() => {
@@ -674,8 +760,8 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
   if (!open) return null;
 
-  const fetchBusy = sourceControl.busyAction === "fetch";
-  const pullBusy = sourceControl.busyAction === "pull";
+  const fetchBusy = panelSourceControl.busyAction === "fetch";
+  const pullBusy = panelSourceControl.busyAction === "pull";
 
   return (
     <TooltipProvider delayDuration={800} skipDelayDuration={300}>
@@ -789,6 +875,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
             </IconActionButton>
           </div>
         </header>
+
+        <RepositoryOverview
+          repositories={repositorySnapshots}
+          selectedRoot={effectiveSelectedRoot}
+          onSelect={setSelectedRepoRoot}
+        />
 
         {onOpenGitGraph ? (
           <button

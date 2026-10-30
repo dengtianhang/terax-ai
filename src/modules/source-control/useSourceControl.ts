@@ -1,6 +1,7 @@
 import {
   native,
   type GitRepoInfo,
+  type GitRepositorySnapshot,
   type GitStatusSnapshot,
 } from "@/modules/ai/lib/native";
 import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
@@ -13,13 +14,13 @@ const FOCUS_REFRESH_MIN_INTERVAL_MS = 1500;
 // is still inside the loaded repo (cd-within-repo produces identical status).
 const SC_STATUS_TTL_MS = 2000;
 
-type SourceControlRefreshMode = "auto" | "always" | "never";
-type SourceControlRemoteAction = "fetch" | "pull" | "push";
-type SourceControlRemoteActionMode =
+export type SourceControlRefreshMode = "auto" | "always" | "never";
+export type SourceControlRemoteAction = "fetch" | "pull" | "push";
+export type SourceControlRemoteActionMode =
   | "contextual"
   | SourceControlRemoteAction;
 
-type SourceControlRemoteActionResult = {
+export type SourceControlRemoteActionResult = {
   ok: boolean;
   action: SourceControlRemoteAction | null;
   error?: string;
@@ -30,6 +31,7 @@ export type SourceControlSummary = {
   contextPath: string | null;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
+  repositories: GitRepositorySnapshot[];
   changedCount: number;
   upstream: string | null;
   ahead: number;
@@ -54,6 +56,7 @@ type SourceControlSummaryState = {
   contextPath: string | null;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
+  repositories: GitRepositorySnapshot[];
   hasRepo: boolean;
   isLoading: boolean;
   localError: string | null;
@@ -76,6 +79,7 @@ const EMPTY_STATE: SourceControlSummaryState = {
   contextPath: null,
   repo: null,
   status: null,
+  repositories: [],
   hasRepo: false,
   isLoading: false,
   localError: null,
@@ -228,6 +232,7 @@ export function useSourceControl(
     contextPath: null,
     repo: null,
     status: null,
+    repositories: [],
     hasRepo: false,
     isLoading: false,
     localError: null,
@@ -263,6 +268,7 @@ export function useSourceControl(
       contextPath: null,
       repo: null,
       status: null,
+      repositories: [],
       hasRepo: false,
       isLoading: false,
       localError: null,
@@ -303,6 +309,7 @@ export function useSourceControl(
           contextPath: null,
           repo: null,
           status: null,
+          repositories: [],
           hasRepo: false,
           isLoading: false,
           localError: null,
@@ -324,6 +331,13 @@ export function useSourceControl(
       try {
         let repo: GitRepoInfo | null;
         let status: GitStatusSnapshot | null;
+        let repositories: GitRepositorySnapshot[] = [];
+        try {
+          repositories = (await native.gitRepositoriesSnapshot(contextPath)).repositories;
+        } catch {
+          repositories = [];
+        }
+        if (!isCurrentRequest()) return;
 
         if (reusableRoot) {
           try {
@@ -412,6 +426,7 @@ export function useSourceControl(
           ...current,
           repo,
           status,
+          repositories,
           hasRepo: true,
           isLoading: false,
           localError: null,
@@ -594,6 +609,7 @@ export function useSourceControl(
       contextPath: state.contextPath,
       repo: state.repo,
       status: state.status,
+      repositories: state.repositories,
       changedCount: state.status?.changedFiles.length ?? 0,
       upstream: state.status?.upstream ?? state.repo?.upstream ?? null,
       ahead: state.status?.ahead ?? 0,

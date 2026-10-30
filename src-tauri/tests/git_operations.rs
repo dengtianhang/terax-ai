@@ -17,6 +17,56 @@ fn skip_if_no_git() -> bool {
 }
 
 #[test]
+fn repositories_snapshot_discovers_nested_repositories_and_keeps_status_scoped() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.write_file("root.txt", "root\n");
+    fx.run_git(&["add", "root.txt"]);
+    fx.run_git(&["commit", "-q", "-m", "root"]);
+
+    let nested = fx.repo_path.join("packages/nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let nested_text = terax_lib::modules::fs::to_canon(&nested);
+    let nested_output = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
+    assert!(nested_output.status.success());
+    let nested_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&nested)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?} failed");
+    };
+    nested_git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    nested_git(&["config", "user.email", "nested@terax.local"]);
+    nested_git(&["config", "user.name", "Nested Test"]);
+    std::fs::write(nested.join("nested.txt"), "nested\n").unwrap();
+
+    let snapshot = operations::repositories_snapshot(&fx.registry, &fx.repo_str(), &fx.workspace)
+        .expect("repositories snapshot");
+    let roots: Vec<_> = snapshot
+        .repositories
+        .iter()
+        .map(|entry| entry.repo.repo_root.clone())
+        .collect();
+    assert!(roots.iter().any(|root| root == &fx.repo_str()));
+    assert!(roots.iter().any(|root| root == &nested_text));
+    let nested_entry = snapshot
+        .repositories
+        .iter()
+        .find(|entry| entry.repo.repo_root == nested_text)
+        .expect("nested repository");
+    assert!(nested_entry.status.changed_files.iter().any(|file| file.path == "nested.txt"));
+}
+
+
+#[test]
 fn resolve_repo_returns_none_outside_repo() {
     if skip_if_no_git() {
         return;
