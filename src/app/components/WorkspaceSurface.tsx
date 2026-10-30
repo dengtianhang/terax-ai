@@ -32,6 +32,7 @@ type Props = {
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
+  onSetMarkdownSplit: EditorStackProps["onSetMarkdownSplit"];
 };
 
 const LAYER = "absolute inset-0";
@@ -63,6 +64,7 @@ export function WorkspaceSurface({
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
+  onSetMarkdownSplit,
 }: Props) {
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
@@ -104,6 +106,7 @@ export function WorkspaceSurface({
           onDirtyChange={onEditorDirtyChange}
           onCloseTab={onEditorCloseTab}
           onSetMarkdownView={onSetMarkdownView}
+          onSetMarkdownSplit={onSetMarkdownSplit}
         />
       </div>
       <div
@@ -125,6 +128,7 @@ export function WorkspaceSurface({
           tabs={tabs}
           activeId={activeId}
           onSetMarkdownView={onSetMarkdownView}
+          onSetMarkdownSplit={onSetMarkdownSplit}
         />
       </div>
       <div

@@ -51,8 +51,9 @@ type Props = {
   path: string;
   visible: boolean;
   content?: string;
-  onSetView: (mode: "rendered" | "raw") => void;
+  onSetView: (mode: "rendered" | "raw" | "split") => void;
   showViewToggle?: boolean;
+  showSplit?: boolean;
 };
 
 type ImageDiagnostic = {
@@ -351,6 +352,7 @@ export function MarkdownPreviewPane({
   content,
   onSetView,
   showViewToggle = true,
+  showSplit = false,
 }: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [renderedContent, setRenderedContent] = useState("");
@@ -455,7 +457,7 @@ export function MarkdownPreviewPane({
       )}
     >
       {showViewToggle && (
-        <MarkdownViewToggle mode="rendered" onChange={onSetView} />
+        <MarkdownViewToggle mode="rendered" onChange={onSetView} showSplit={showSplit} />
       )}
       {imageDiagnosticsOpen && imageDiagnostics.length > 0 && (
         <details className="absolute right-3 top-12 z-10 max-w-[min(620px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-2 text-[11px] shadow-md">

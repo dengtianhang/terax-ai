@@ -174,6 +174,7 @@ export default function App() {
     newPreviewTab,
     newMarkdownTab,
     setMarkdownView,
+    setMarkdownSplit,
     setOverrideLanguage,
     openAiDiffTab,
     closeAiDiffTab,
@@ -1545,6 +1546,7 @@ export default function App() {
                         onOpenCommitFile={openCommitFileDiffTab}
                         onGitHistorySearchHandle={setGitHistoryHandle}
                         onSetMarkdownView={setMarkdownView}
+                        onSetMarkdownSplit={setMarkdownSplit}
                       />
                     </div>
 

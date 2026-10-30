@@ -63,6 +63,7 @@ export type EditorTab = TabBase & {
    */
   preview: boolean;
   overrideLanguage?: string | null;
+  markdownSplit?: boolean;
 };
 
 export type PreviewTab = TabBase & {
@@ -144,6 +145,7 @@ export type TabPatch = Partial<{
   /** Empty string resets a terminal tab to its cwd-derived name. */
   customTitle: string;
   overrideLanguage: string | null;
+  markdownSplit?: boolean;
 }>;
 
 export type GitDiffOpenInput = {
@@ -1036,6 +1038,15 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     [],
   );
 
+  const setMarkdownSplit = useCallback((id: number, enabled: boolean) => {
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === id && tab.kind === "editor"
+          ? { ...tab, markdownSplit: enabled }
+          : tab,
+      ),
+    );
+  }, []);
   const openGitDiffTab = useCallback((input: GitDiffOpenInput, pin = false) => {
     const curr = tabsRef.current;
     const plan = planGitDiffOpen(
@@ -1429,6 +1440,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
     newPreviewTab,
     newMarkdownTab,
     setMarkdownView,
+    setMarkdownSplit,
     openAiDiffTab,
     openGitDiffTab,
     openCommitHistoryTab,
