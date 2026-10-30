@@ -3,13 +3,13 @@ use std::time::UNIX_EPOCH;
 use std::{fs, io::Write};
 
 use serde::Serialize;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tempfile::NamedTempFile;
 
 use super::blocking;
 use super::index::FileIndexState;
 use super::mutate::note_changed;
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
@@ -69,6 +69,39 @@ pub async fn fs_read_file(
     })
     .await
 }
+
+#[tauri::command]
+pub async fn fs_read_binary(
+    app: tauri::AppHandle,
+    path: String,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<Vec<u8>, String> {
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let registry = app.state::<WorkspaceRegistry>();
+        read_binary_authorized_sync(&resolve_path(&path, &workspace), registry.inner())
+    })
+    .await
+}
+
+fn read_binary_sync(p: &Path) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(p).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_READ_BYTES {
+        return Err(format!("file exceeds binary preview limit: {} bytes", meta.len()));
+    }
+    fs::read(p).map_err(|e| e.to_string())
+}
+fn read_binary_authorized_sync(
+    path: &Path,
+    registry: &WorkspaceRegistry,
+) -> Result<Vec<u8>, String> {
+    let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !registry.is_authorized(&canonical) {
+        return Err("path is outside authorized workspace".to_string());
+    }
+    read_binary_sync(&canonical)
+}
+
 
 fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
     let meta = std::fs::metadata(p).map_err(|e| {
@@ -275,6 +308,23 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
+    #[test]
+    fn read_binary_rejects_path_outside_authorized_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outside.png");
+        std::fs::write(&file, b"PNG").unwrap();
+        let registry = WorkspaceRegistry::default();
+        assert!(read_binary_authorized_sync(&file, &registry).is_err());
+    }
+
+    #[test]
+    fn read_binary_returns_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("image.png");
+        let expected = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a];
+        std::fs::write(&f, &expected).unwrap();
+        assert_eq!(read_binary_sync(&f).unwrap(), expected);
+    }
     #[cfg(unix)]
     #[test]
     fn does_not_follow_legacy_staging_symlink() {
