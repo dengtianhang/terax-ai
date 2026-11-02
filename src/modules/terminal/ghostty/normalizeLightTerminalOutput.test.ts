@@ -37,6 +37,17 @@ describe("normalizeLightTerminalOutput", () => {
     expect(output).toContain("\x1b[30m");
   });
 
+  it("lightens ANSI black and indexed dark backgrounds", () => {
+    const output = new TextDecoder().decode(
+      normalizeLightTerminalOutput(
+        new TextEncoder().encode("\x1b[40mblack\x1b[48;5;8mdark"),
+        false,
+      ),
+    );
+    expect(output).toContain("\x1b[48;2;245;245;245mblack");
+    expect(output).toContain("\x1b[48;2;245;245;245mdark");
+  });
+
   it("preserves non-black background colors", () => {
     const bytes = new TextEncoder().encode("\x1b[48;2;90;80;70mtext");
     expect(normalizeLightTerminalOutput(bytes, false)).toEqual(bytes);

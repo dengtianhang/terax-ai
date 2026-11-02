@@ -1,8 +1,10 @@
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 const DARK_BACKGROUND_RE = /\x1b\[48;2;(\d+);(\d+);(\d+)m/g;
+const DARK_INDEXED_BACKGROUND_RE = /\x1b\[48;5;(0|8)m/g;
+const BLACK_BACKGROUND_RE = /\x1b\[40m/g;
 const LIGHT_FOREGROUND_RE = /\x1b\[38;2;(\d+);(\d+);(\d+)m/g;
-const BRIGHT_WHITE_FOREGROUND_RE = /\x1b\[97m/g;
+const BRIGHT_WHITE_FOREGROUND_RE = /\x1b\[(?:37|97)m|\x1b\[38;5;(7|15)m/g;
 const LIGHT_BACKGROUND = "\x1b[48;2;245;245;245m";
 const DARK_FOREGROUND = "\x1b[38;2;31;31;31m";
 
@@ -20,6 +22,8 @@ export function normalizeLightTerminalOutput(
           ? LIGHT_BACKGROUND
           : sequence,
     )
+    .replace(DARK_INDEXED_BACKGROUND_RE, LIGHT_BACKGROUND)
+    .replace(BLACK_BACKGROUND_RE, LIGHT_BACKGROUND)
     .replace(
       LIGHT_FOREGROUND_RE,
       (sequence, red, green, blue) =>
