@@ -1,14 +1,48 @@
+import {
+  Copy01Icon,
+  Download01Icon,
+  FullScreenIcon,
+  Refresh01Icon,
+  ZoomInAreaIcon,
+  ZoomOutAreaIcon,
+} from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { mermaid } from "@streamdown/mermaid";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+function ActionButton({
+  label,
+  onClick,
+  icon,
+}: {
+  label: string;
+  onClick: () => void;
+  icon: typeof Copy01Icon;
+}) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      className="rounded p-1.5 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+    >
+      <HugeiconsIcon icon={icon} size={18} strokeWidth={1.8} />
+    </button>
+  );
+}
 
 export function MarkdownMermaid({ code }: { code: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
     setSvg(null);
     setError(null);
+    setZoom(1);
     const id = `terax-mermaid-${Math.random().toString(36).slice(2)}`;
     void mermaid
       .getMermaid({
@@ -29,6 +63,22 @@ export function MarkdownMermaid({ code }: { code: string }) {
     };
   }, [code]);
 
+  const downloadSvg = () => {
+    if (!svg) return;
+    const url = URL.createObjectURL(
+      new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+    );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "terax-mermaid.svg";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copySvg = () => {
+    if (svg) void navigator.clipboard.writeText(svg);
+  };
+
   if (error) {
     return (
       <pre className="my-3 overflow-auto rounded border border-destructive/40 p-3 text-xs text-destructive">
@@ -41,10 +91,44 @@ export function MarkdownMermaid({ code }: { code: string }) {
       <div className="my-3 min-h-20 animate-pulse rounded border border-border bg-muted/30" />
     );
   }
+
   return (
     <div
-      className="my-3 overflow-auto rounded border border-border bg-background p-3 [&_svg]:mx-auto [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
+      ref={containerRef}
+      className="my-3 overflow-hidden rounded-xl border border-border bg-muted/30"
+    >
+      <div className="flex h-11 items-center justify-between border-b border-border px-3">
+        <span className="font-mono text-xs text-muted-foreground">mermaid</span>
+        <div className="flex items-center gap-1">
+          <ActionButton label="Download SVG" onClick={downloadSvg} icon={Download01Icon} />
+          <ActionButton label="Copy SVG" onClick={copySvg} icon={Copy01Icon} />
+          <ActionButton
+            label="Fullscreen"
+            onClick={() => void containerRef.current?.requestFullscreen()}
+            icon={FullScreenIcon}
+          />
+        </div>
+      </div>
+      <div className="relative min-h-52 overflow-auto bg-background p-4">
+        <div className="absolute left-4 top-4 z-10 flex flex-col rounded-xl border border-border bg-background/90 p-1 shadow-sm">
+          <ActionButton
+            label="Zoom in"
+            onClick={() => setZoom((value) => Math.min(3, value + 0.2))}
+            icon={ZoomInAreaIcon}
+          />
+          <ActionButton
+            label="Zoom out"
+            onClick={() => setZoom((value) => Math.max(0.4, value - 0.2))}
+            icon={ZoomOutAreaIcon}
+          />
+          <ActionButton label="Reset zoom" onClick={() => setZoom(1)} icon={Refresh01Icon} />
+        </div>
+        <div
+          className="min-w-full origin-center transition-transform"
+          style={{ transform: `scale(${zoom})` }}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      </div>
+    </div>
   );
 }

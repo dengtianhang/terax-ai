@@ -18,4 +18,18 @@ describe("Markdown Mermaid runtime renderer", () => {
     expect(source).toContain("dangerouslySetInnerHTML");
     expect(source).toContain('securityLevel: "strict"');
   });
+
+  it("provides zoom, reset, download, copy, and fullscreen controls", () => {
+    const source = readFileSync(path.join(here, "MarkdownMermaid.tsx"), "utf8");
+    for (const control of [
+      "Zoom in",
+      "Zoom out",
+      "Reset zoom",
+      "Download SVG",
+      "Copy SVG",
+      "Fullscreen",
+    ]) {
+      expect(source).toContain(control);
+    }
+  });
 });
