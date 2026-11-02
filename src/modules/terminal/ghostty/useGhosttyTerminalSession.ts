@@ -20,6 +20,7 @@ import { openPty, type PtySession } from "../lib/pty-bridge";
 import { writeTerminalClipboard } from "../lib/terminalClipboard";
 import { LatestClipboardWrite } from "@/modules/terminal/lib/LatestClipboardWrite";
 import { GhosttySemanticEventRouter } from "./core/GhosttySemanticEventRouter";
+import { normalizeLightTerminalOutput } from "./normalizeLightTerminalOutput";
 import { getGhosttyCoreRuntime } from "./GhosttyCoreRuntime";
 import type { GhosttyTerminalModelApi } from "./GhosttyTerminalModel";
 import {
@@ -803,7 +804,12 @@ async function initializeSessionGeneration(
       onData: (bytes) => {
         if (!session.disposed && generation === session.generation) {
           mark("firstOutputMs");
-          model.write(bytes);
+          model.write(
+            normalizeLightTerminalOutput(
+              bytes,
+              document.documentElement.classList.contains("dark"),
+            ),
+          );
           ghosttyBlocks(session.leafId)?.changed();
         }
       },
