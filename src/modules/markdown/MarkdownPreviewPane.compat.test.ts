@@ -21,7 +21,7 @@ describe("MarkdownPreviewPane local compatibility contract", () => {
     expect(source).toContain("watchAdd([directory], [path])");
     expect(source).toContain("listenFsChanged");
     expect(source).toContain("watchRemove([directory], [path])");
-    expect(source).toContain('setRenderedContent("")');
+    expect(source).toContain('setRenderedBlocks([])');
   });
 
   it("resolves local image assets through workspace-aware paths", () => {
