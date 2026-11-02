@@ -19,7 +19,6 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { createMathPlugin } from "@streamdown/math";
-import { mermaid } from "@streamdown/mermaid";
 import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
@@ -33,6 +32,8 @@ import {
   normalizeMarkdownUrl,
   relativeMarkdownImagePath,
   resolveMarkdownImagePath,
+  splitMermaidBlocks,
+  type MarkdownBlock,
 } from "./markdownCompatibility";
 import { remarkTyporaExtensions } from "./markdown-extensions";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
@@ -86,11 +87,7 @@ const imageMimeTypes: Record<string, string> = {
 };
 
 const markdownMath = createMathPlugin({ singleDollarTextMath: true });
-const markdownPlugins = {
-  math: markdownMath,
-  mermaid,
-  renderers: [{ language: "mermaid", component: MarkdownMermaid }],
-};
+const markdownPlugins = { math: markdownMath };
 const markdownRemarkPlugins = [
   defaultRemarkPlugins.gfm,
   defaultRemarkPlugins.codeMeta,
@@ -344,7 +341,7 @@ export function MarkdownPreviewPane({
   showSplit = false,
 }: Props) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
-  const [renderedContent, setRenderedContent] = useState("");
+  const [renderedBlocks, setRenderedBlocks] = useState<MarkdownBlock[]>([]);
   const [imageDiagnostics, setImageDiagnostics] = useState<ImageDiagnostic[]>(
     [],
   );
@@ -416,12 +413,12 @@ export function MarkdownPreviewPane({
   const previewContent = content ?? (status.kind === "ready" ? status.content : undefined);
   useEffect(() => {
     if (previewContent === undefined) {
-      setRenderedContent("");
+      setRenderedBlocks([]);
       return;
     }
     setImageDiagnostics([]);
     setImageDiagnosticsOpen(false);
-    setRenderedContent(prepareMarkdownContent(previewContent));
+    setRenderedBlocks(splitMermaidBlocks(prepareMarkdownContent(previewContent)));
   }, [previewContent]);
 
   useEffect(() => {
@@ -481,7 +478,7 @@ export function MarkdownPreviewPane({
       )}
       <div className="flex-1 overflow-auto" data-markdown-preview-scroll>
         <div className="px-8 py-6">
-          {status.kind === "loading" && !renderedContent && (
+          {status.kind === "loading" && renderedBlocks.length === 0 && (
             <p className="text-[12px] text-muted-foreground">Loading…</p>
           )}
           {status.kind === "error" && (
@@ -499,7 +496,10 @@ export function MarkdownPreviewPane({
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}
-          {renderedContent && (
+          {renderedBlocks.map((block, index) => (
+            block.kind === "mermaid" ? (
+              <MarkdownMermaid key={`mermaid-${index}`} code={block.code} />
+            ) : (
             <Streamdown
               className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-8 [&_h1]:mb-4 [&_h1]:border-b [&_h1]:border-border [&_h1]:pb-2 [&_h1]:text-3xl [&_h1]:font-bold [&_h2]:mt-7 [&_h2]:mb-3 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:text-xl [&_h3]:font-semibold [&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:text-lg [&_h4]:font-semibold [&_h5]:mt-4 [&_h5]:mb-2 [&_h5]:text-base [&_h5]:font-semibold [&_h6]:mt-4 [&_h6]:mb-2 [&_h6]:text-sm [&_h6]:font-semibold [&_p]:my-3 [&_hr]:my-6 [&_hr]:border-border [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1 [&_input[type=checkbox]]:mr-2 [&_input[type=checkbox]]:accent-primary"
               components={
@@ -526,9 +526,10 @@ export function MarkdownPreviewPane({
                 isSafeMarkdownUrl(url) ? normalizeMarkdownUrl(url) : undefined
               }
             >
-              {renderedContent}
+              {block.content}
             </Streamdown>
-          )}
+            )
+          ))}
         </div>
       </div>
     </div>

@@ -8,8 +8,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 describe("Markdown Mermaid runtime renderer", () => {
   it("provides an explicit renderer for Mermaid code fences", () => {
     const source = readFileSync(path.join(here, "MarkdownPreviewPane.tsx"), "utf8");
-    expect(source).toContain('language: "mermaid"');
-    expect(source).toContain("component: MarkdownMermaid");
+    expect(source).toContain("splitMermaidBlocks");
+    expect(source).toContain("MarkdownMermaid");
   });
 
   it("uses strict Mermaid SVG rendering", () => {
