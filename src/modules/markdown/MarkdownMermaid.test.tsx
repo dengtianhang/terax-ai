@@ -38,6 +38,6 @@ describe("Markdown Mermaid runtime renderer", () => {
     expect(source).toContain("onPointerDown");
     expect(source).toContain("onPointerMove");
     expect(source).toContain("setPan");
-    expect(source).toContain("translate(");
+    expect(source).not.toContain("if (zoom <= 1) return;");
   });
 });

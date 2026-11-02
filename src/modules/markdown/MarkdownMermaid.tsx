@@ -88,7 +88,6 @@ export function MarkdownMermaid({ code }: { code: string }) {
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (zoom <= 1) return;
     dragRef.current = {
       active: true,
       x: event.clientX,
