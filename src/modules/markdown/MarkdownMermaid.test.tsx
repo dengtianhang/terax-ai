@@ -32,4 +32,12 @@ describe("Markdown Mermaid runtime renderer", () => {
       expect(source).toContain(control);
     }
   });
+
+  it("supports panning the zoomed SVG canvas", () => {
+    const source = readFileSync(path.join(here, "MarkdownMermaid.tsx"), "utf8");
+    expect(source).toContain("onPointerDown");
+    expect(source).toContain("onPointerMove");
+    expect(source).toContain("setPan");
+    expect(source).toContain("translate(");
+  });
 });

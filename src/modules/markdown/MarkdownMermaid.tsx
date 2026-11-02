@@ -8,7 +8,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { mermaid } from "@streamdown/mermaid";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 
 function ActionButton({
   label,
@@ -36,13 +36,16 @@ export function MarkdownMermaid({ code }: { code: string }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef({ active: false, x: 0, y: 0, panX: 0, panY: 0 });
 
   useEffect(() => {
     let cancelled = false;
     setSvg(null);
     setError(null);
     setZoom(1);
+    setPan({ x: 0, y: 0 });
     const id = `terax-mermaid-${Math.random().toString(36).slice(2)}`;
     void mermaid
       .getMermaid({
@@ -79,6 +82,36 @@ export function MarkdownMermaid({ code }: { code: string }) {
     if (svg) void navigator.clipboard.writeText(svg);
   };
 
+  const resetZoom = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (zoom <= 1) return;
+    dragRef.current = {
+      active: true,
+      x: event.clientX,
+      y: event.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current.active) return;
+    setPan({
+      x: dragRef.current.panX + event.clientX - dragRef.current.x,
+      y: dragRef.current.panY + event.clientY - dragRef.current.y,
+    });
+  };
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    dragRef.current.active = false;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
   if (error) {
     return (
       <pre className="my-3 overflow-auto rounded border border-destructive/40 p-3 text-xs text-destructive">
@@ -109,7 +142,13 @@ export function MarkdownMermaid({ code }: { code: string }) {
           />
         </div>
       </div>
-      <div className="relative min-h-52 overflow-auto bg-background p-4">
+      <div
+        className="relative min-h-52 cursor-grab overflow-auto bg-background p-4 active:cursor-grabbing"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+      >
         <div className="absolute left-4 top-4 z-10 flex flex-col rounded-xl border border-border bg-background/90 p-1 shadow-sm">
           <ActionButton
             label="Zoom in"
@@ -121,11 +160,13 @@ export function MarkdownMermaid({ code }: { code: string }) {
             onClick={() => setZoom((value) => Math.max(0.4, value - 0.2))}
             icon={ZoomOutAreaIcon}
           />
-          <ActionButton label="Reset zoom" onClick={() => setZoom(1)} icon={Refresh01Icon} />
+          <ActionButton label="Reset zoom" onClick={resetZoom} icon={Refresh01Icon} />
         </div>
         <div
           className="min-w-full origin-center transition-transform"
-          style={{ transform: `scale(${zoom})` }}
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          }}
           dangerouslySetInnerHTML={{ __html: svg }}
         />
       </div>
