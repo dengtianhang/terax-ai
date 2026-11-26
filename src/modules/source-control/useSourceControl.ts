@@ -4,8 +4,14 @@ import {
   type GitRepositorySnapshot,
   type GitStatusSnapshot,
 } from "@/modules/ai/lib/native";
-import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
+import { listenFileWritten, listenFsChanged } from "@/modules/explorer/lib/watch";
+import {
+  useWorkspaceEnvStore, workspaceScopeKey, workspaceCanonicalToLogical,
+  type WorkspaceEnv,
+} from "@/modules/workspace";
+import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createTrailingRefresh } from "./trailingRefresh";
 
 const AUTO_FETCH_THROTTLE_MS = 5 * 60_000;
 const AUTO_FETCH_LRU_LIMIT = 16;
@@ -33,6 +39,7 @@ export type SourceControlSummary = {
   status: GitStatusSnapshot | null;
   repositories: GitRepositorySnapshot[];
   changedCount: number;
+  changesTruncated?: boolean;
   upstream: string | null;
   ahead: number;
   behind: number;
@@ -41,6 +48,12 @@ export type SourceControlSummary = {
   localError: string | null;
   busyAction: SourceControlRemoteAction | null;
   lastRemoteError: string | null;
+  actionsAllowed?: boolean;
+  disabledReason?: string | null;
+  scopeKey?: string;
+  scopeIdentity?: string;
+  isCurrent?: () => boolean;
+  allowRepositoryFallback?: boolean;
   applyStatus: (
     updater: (status: GitStatusSnapshot) => GitStatusSnapshot,
   ) => void;
@@ -52,7 +65,19 @@ export type SourceControlSummary = {
   ) => Promise<SourceControlRemoteActionResult>;
 };
 
+type SourceControlScope = {
+  contextKey: string;
+  workspaceKey: string;
+  enabled: boolean;
+  /** Stable space identity. Optional preserves the old pure-test contract. */
+  spaceId?: string;
+  root?: string | null;
+  discoveryKey?: string;
+};
+
 type SourceControlSummaryState = {
+  scope?: SourceControlScope;
+  scopeKey?: string;
   contextPath: string | null;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
@@ -62,6 +87,7 @@ type SourceControlSummaryState = {
   localError: string | null;
   busyAction: SourceControlRemoteAction | null;
   lastRemoteError: string | null;
+  disabledReason?: string | null;
 };
 
 type RefreshableSourceControlState = Pick<
@@ -87,11 +113,144 @@ const EMPTY_STATE: SourceControlSummaryState = {
   lastRemoteError: null,
 };
 
+export function sourceControlStateForScope(
+  state: SourceControlSummaryState,
+  scope: SourceControlScope,
+  contextPath: string | null,
+): SourceControlSummaryState {
+  if (state.scope === scope) return state;
+  const stableDiscovery =
+    scope.enabled &&
+    !!scope.discoveryKey &&
+    state.scope?.discoveryKey === scope.discoveryKey;
+  if (stableDiscovery) {
+    return {
+      ...state,
+      scope,
+      scopeKey: undefined,
+      contextPath,
+      repo: null,
+      status: null,
+      hasRepo: false,
+      isLoading: false,
+      busyAction: null,
+      localError: null,
+      lastRemoteError: null,
+      disabledReason: null,
+    };
+  }
+  if (scope.enabled && state.scope?.workspaceKey === scope.workspaceKey
+    && repositoryContainsContext(state.repo?.repoRoot ?? null, contextPath)) {
+    return {
+      ...state, scope, scopeKey: undefined, contextPath, repositories: [],
+      isLoading: false, busyAction: null, localError: null, lastRemoteError: null,
+    };
+  }
+  return EMPTY_STATE;
+}
+
+export function summarizeWorkspaceChanges(repositories: GitRepositorySnapshot[], current: GitStatusSnapshot | null) {
+  const statuses = new Map(repositories.map(({ status }) => [status.repoRoot, status]));
+  if (current) statuses.set(current.repoRoot, current);
+  let changedCount = 0;
+  let changesTruncated = false;
+  for (const status of statuses.values()) {
+    changedCount += status.changedFiles.length;
+    changesTruncated ||= status.truncated;
+  }
+  return { changedCount, changesTruncated };
+}
+
 type InflightRefresh = {
-  contextKey: string;
+  scope: object;
   mode: SourceControlRefreshMode;
   promise: Promise<void>;
 };
+
+type SourceControlDiscoveryState = {
+  contextKey: string;
+  repositories: GitRepositorySnapshot[];
+};
+
+type SourceControlSnapshotRead = {
+  /** Stable space root used only for repository discovery. */
+  discoveryPath?: string;
+  /** Active content or explicit target used for the current status read. */
+  contextPath: string;
+  contextKey: string;
+  reusableRepo: GitRepoInfo | null;
+  previous: SourceControlDiscoveryState | null;
+  /** False for an external or not-ready active target. */
+  enabled?: boolean;
+  workspaceEnv?: WorkspaceEnv;
+  isCurrent: () => boolean;
+};
+
+export async function readSourceControlSnapshot(
+  input: SourceControlSnapshotRead,
+): Promise<{
+  repo: GitRepoInfo | null;
+  status: GitStatusSnapshot | null;
+  repositories: GitRepositorySnapshot[];
+  localError: string | null;
+  disabledReason?: string | null;
+} | null> {
+  let repositories: GitRepositorySnapshot[];
+  let discoveryError: string | null = null;
+  try {
+    repositories = (await native.gitRepositoriesSnapshot(
+      input.discoveryPath ?? input.contextPath,
+    )).repositories;
+  } catch (error) {
+    repositories = input.previous?.contextKey === input.contextKey
+      ? input.previous.repositories
+      : [];
+    discoveryError = normalizeError(error);
+  }
+  if (!input.isCurrent()) return null;
+  if (input.enabled === false) {
+    return { repo: null, status: null, repositories, localError: discoveryError };
+  }
+
+  let repo: GitRepoInfo | null = null;
+  let status: GitStatusSnapshot | null = null;
+  try {
+    const discoveryRoot = input.discoveryPath;
+    if (discoveryRoot && input.workspaceEnv) {
+      repositories = repositories.filter(({ repo }) =>
+        repositoryContainsContext(discoveryRoot, repo.repoRoot));
+      const resolved = await resolveSpaceRepository(
+        discoveryRoot, input.contextPath, input.workspaceEnv, input.isCurrent,
+      );
+      if (!input.isCurrent()) return null;
+      repo = resolved.repo;
+      if (resolved.disabledReason) {
+        return { repo: null, status: null, repositories, localError: discoveryError,
+          disabledReason: resolved.disabledReason };
+      }
+      if (repo) status = await native.gitStatus(repo.repoRoot);
+    } else if (input.reusableRepo) {
+      try {
+        status = await native.gitStatus(input.reusableRepo.repoRoot);
+        repo = input.reusableRepo;
+      } catch {
+        if (!input.isCurrent()) return null;
+        const snapshot = await native.gitPanelSnapshot(input.contextPath);
+        repo = snapshot.repo;
+        status = snapshot.status;
+      }
+    } else {
+      const snapshot = await native.gitPanelSnapshot(input.contextPath);
+      repo = snapshot.repo;
+      status = snapshot.status;
+    }
+    if (!input.isCurrent()) return null;
+  } catch (error) {
+    if (!input.isCurrent()) return null;
+    return { repo: null, status: null, repositories, localError: normalizeError(error) };
+  }
+  return { repo, status, repositories, localError: discoveryError };
+}
 
 function sourceControlContextKey(
   workspaceKey: string,
@@ -124,6 +283,29 @@ export function repositoryContainsContext(
   }
   const prefix = root.endsWith("/") ? root : `${root}/`;
   return context === root || context.startsWith(prefix);
+}
+
+export const OUTSIDE_WORKSPACE = "File is outside current workspace";
+
+export async function resolveSpaceRepository(
+  spaceRoot: string,
+  path: string,
+  env: WorkspaceEnv,
+  isCurrent: () => boolean,
+): Promise<{ repo: GitRepoInfo | null; disabledReason: string | null }> {
+  if (!isCurrent() || !repositoryContainsContext(spaceRoot, path)) {
+    return { repo: null, disabledReason: OUTSIDE_WORKSPACE };
+  }
+  const canonicalPath = workspaceCanonicalToLogical(await native.canonicalize(path), env);
+  if (!isCurrent() || !canonicalPath || !repositoryContainsContext(spaceRoot, canonicalPath)) {
+    return { repo: null, disabledReason: OUTSIDE_WORKSPACE };
+  }
+  const repo = await native.gitResolveRepo(canonicalPath);
+  if (!isCurrent()) return { repo: null, disabledReason: "Repository context changed" };
+  if (repo && !repositoryContainsContext(spaceRoot, repo.repoRoot)) {
+    return { repo: null, disabledReason: OUTSIDE_WORKSPACE };
+  }
+  return { repo, disabledReason: null };
 }
 
 type ContextRefreshPlan =
@@ -213,21 +395,29 @@ function touchAutoFetch(map: Map<string, number>, key: string): void {
 }
 
 export type UseSourceControlOptions = {
-  /**
-   * A live consumer (Source Control panel, git tab, explorer decorations) is on
-   * screen. While false the hook runs no `git status` on window focus or when
-   * the context changes; it refreshes once a consumer appears. Default true.
-   */
+  /** Stable space root used for discovery, independent of active content. */
+  discoveryPath?: string | null;
+  /** Stable workspace identity, used to invalidate callbacks across spaces. */
+  spaceId?: string | null;
+  workspaceKey?: string;
+  /** Whether the active content may receive Git operations. */
+  actionsAllowed?: boolean;
+  allowRepositoryFallback?: boolean;
+  disabledReason?: string | null;
   live?: boolean;
+  autoRefresh?: boolean;
 };
 
 export function useSourceControl(
   contextPath: string | null,
   enabled: boolean = true,
-  { live = true }: UseSourceControlOptions = {},
+  { live = true, autoRefresh = true, discoveryPath = contextPath, spaceId, workspaceKey: explicitWorkspaceKey,
+    actionsAllowed = true, allowRepositoryFallback = true, disabledReason = null }: UseSourceControlOptions = {},
 ): SourceControlSummary {
   const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
-  const workspaceKey = workspaceScopeKey(workspaceEnv);
+  const workspaceKey = explicitWorkspaceKey ?? JSON.stringify([
+    spaceId ?? "", workspaceScopeKey(workspaceEnv), discoveryPath,
+  ]);
   const [state, setState] = useState<SourceControlSummaryState>({
     contextPath: null,
     repo: null,
@@ -246,17 +436,19 @@ export function useSourceControl(
   const enabledRef = useRef(enabled);
   const lastRefreshAtRef = useRef(0);
   const resetWorkspaceKeyRef = useRef(workspaceKey);
-  const contextKey = sourceControlContextKey(workspaceKey, contextPath);
+  const contextKey = `${sourceControlContextKey(workspaceKey, contextPath)}\0${actionsAllowed}`;
+  const discoveryKey = `${workspaceKey}\0${discoveryPath ?? ""}`;
   const contextKeyRef = useRef(contextKey);
   contextKeyRef.current = contextKey;
-
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
-
-  useEffect(() => {
-    enabledRef.current = enabled;
-  }, [enabled]);
+  const scopeRef = useRef({ contextKey, workspaceKey, enabled, discoveryKey });
+  if (scopeRef.current.contextKey !== contextKey || scopeRef.current.enabled !== enabled) {
+    scopeRef.current = { contextKey, workspaceKey, enabled, discoveryKey };
+  }
+  const scope = scopeRef.current;
+  const visibleState = sourceControlStateForScope(state, scope, contextPath);
+  stateRef.current = visibleState;
+  enabledRef.current = enabled;
+  const remoteActionIdRef = useRef(0);
 
   useEffect(() => {
     if (resetWorkspaceKeyRef.current === workspaceKey) return;
@@ -280,13 +472,13 @@ export function useSourceControl(
   const applyStatus = useCallback(
     (updater: (status: GitStatusSnapshot) => GitStatusSnapshot) => {
       setState((current) => {
-        if (!current.status) return current;
+        if (scopeRef.current !== scope || current.scope !== scope || !current.status) return current;
         const next = updater(current.status);
         if (next === current.status) return current;
         return { ...current, status: next };
       });
     },
-    [],
+    [scope],
   );
 
   const doRefresh = useCallback(
@@ -294,6 +486,7 @@ export function useSourceControl(
       const refreshContextKey = contextKey;
       if (
         !enabledRef.current ||
+        scopeRef.current !== scope ||
         refreshContextKey !== contextKeyRef.current
       ) {
         return;
@@ -301,9 +494,10 @@ export function useSourceControl(
       const requestId = ++requestIdRef.current;
       const isCurrentRequest = () =>
         requestId === requestIdRef.current &&
+        scopeRef.current === scope &&
         refreshContextKey === contextKeyRef.current;
 
-      if (!contextPath) {
+      if (!discoveryPath) {
         if (!isCurrentRequest()) return;
         setState({
           contextPath: null,
@@ -319,90 +513,40 @@ export function useSourceControl(
         return;
       }
 
-      const activeRoot = stateRef.current.repo?.repoRoot ?? null;
-      const reusableRoot = repositoryContainsContext(activeRoot, contextPath)
-        ? activeRoot
-        : null;
-
-      setState((current) =>
-        beginSourceControlRefresh(current, contextPath, !!reusableRoot),
-      );
+      const previous = stateRef.current;
+      const reusableRoot = previous.scopeKey === contextKey && actionsAllowed
+        ? previous.repo?.repoRoot ?? null : null;
+      setState((current) => ({
+        ...beginSourceControlRefresh(
+          current.scope === scope ? current : previous,
+          contextPath ?? discoveryPath,
+          !!reusableRoot,
+        ),
+        scope,
+        scopeKey: contextKey,
+        busyAction: null,
+      }));
 
       try {
-        let repo: GitRepoInfo | null;
-        let status: GitStatusSnapshot | null;
-        let repositories: GitRepositorySnapshot[] = [];
-        try {
-          repositories = (await native.gitRepositoriesSnapshot(contextPath)).repositories;
-        } catch {
-          repositories = [];
-        }
-        if (!isCurrentRequest()) return;
-
-        if (reusableRoot) {
-          try {
-            repo = stateRef.current.repo ?? null;
-            status = await native.gitStatus(reusableRoot);
-            if (!isCurrentRequest()) return;
-            if (!repo || repo.repoRoot !== reusableRoot) {
-              repo = {
-                repoRoot: reusableRoot,
-                branch: status.branch,
-                upstream: status.upstream,
-                isDetached: status.isDetached,
-              };
-            }
-          } catch {
-            const snapshot = await native.gitPanelSnapshot(contextPath);
-            if (!isCurrentRequest()) return;
-            if (!snapshot.repo) {
-              setState((current) => ({
-                ...current,
-                repo: null,
-                status: null,
-                repositories: [],
-                hasRepo: false,
-                isLoading: false,
-                localError: null,
-              }));
-              return;
-            }
-            repo = snapshot.repo;
-            status = snapshot.status ?? null;
-          }
-        } else {
-          const snapshot = await native.gitPanelSnapshot(contextPath);
-          if (!isCurrentRequest()) return;
-          if (!snapshot.repo) {
-            setState((current) => ({
-              ...current,
-              repo: null,
-              status: null,
-              hasRepo: false,
-              isLoading: false,
-              localError: null,
-            }));
-            return;
-          }
-          repo = snapshot.repo;
-          status = snapshot.status ?? null;
-        }
-
-        if (!repo) {
-          setState((current) => ({
-            ...current,
-            repo: null,
-            status: null,
-            hasRepo: false,
-            isLoading: false,
-            localError: null,
-          }));
-          return;
-        }
+        const snapshot = await readSourceControlSnapshot({
+          discoveryPath,
+          contextPath: contextPath ?? discoveryPath,
+          contextKey: discoveryKey,
+          workspaceEnv,
+          enabled: actionsAllowed && !!contextPath,
+          reusableRepo: reusableRoot ? previous.repo : null,
+          previous: previous.scope?.discoveryKey === discoveryKey
+            ? { contextKey: discoveryKey, repositories: previous.repositories }
+            : null,
+          isCurrent: isCurrentRequest,
+        });
+        if (!snapshot || !isCurrentRequest()) return;
+        const { repo, repositories, localError } = snapshot;
+        let { status } = snapshot;
 
         let nextRemoteError = stateRef.current.lastRemoteError;
         const shouldAutoFetch =
-          repo.upstream &&
+          repo?.upstream &&
           remoteMode !== "never" &&
           (remoteMode === "always" ||
             Date.now() -
@@ -412,9 +556,9 @@ export function useSourceControl(
         if (shouldAutoFetch) {
           try {
             await native.gitFetch(repo.repoRoot);
+            if (!isCurrentRequest()) return;
             touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
             nextRemoteError = null;
-            if (!isCurrentRequest()) return;
             status = await native.gitStatus(repo.repoRoot);
             if (!isCurrentRequest()) return;
           } catch (error) {
@@ -423,16 +567,17 @@ export function useSourceControl(
         }
 
         if (!isCurrentRequest()) return;
-        setState((current) => ({
+        setState((current) => isCurrentRequest() ? ({
           ...current,
           repo,
           status,
           repositories,
-          hasRepo: true,
+          hasRepo: !!repo,
+          disabledReason: snapshot.disabledReason ?? null,
           isLoading: false,
-          localError: null,
+          localError,
           lastRemoteError: nextRemoteError,
-        }));
+        }) : current);
       } catch (error) {
         if (!isCurrentRequest()) return;
         setState((current) => ({
@@ -450,14 +595,15 @@ export function useSourceControl(
         }
       }
     },
-    [contextKey, contextPath],
+    [contextKey, contextPath, discoveryPath, discoveryKey, actionsAllowed, workspaceEnv, scope],
   );
 
   const refresh = useCallback(
     async (options?: { remote?: SourceControlRefreshMode }) => {
+      if (scopeRef.current !== scope || !enabledRef.current) return;
       const remoteMode = options?.remote ?? "never";
       const inflight = inflightRef.current;
-      if (inflight?.contextKey === contextKey) {
+      if (inflight?.scope === scope) {
         const cur = inflight.mode;
         const upgrade =
           (cur === "never" && remoteMode !== "never") ||
@@ -469,16 +615,19 @@ export function useSourceControl(
           inflightRef.current = null;
         }
       });
-      inflightRef.current = { contextKey, mode: remoteMode, promise: run };
+      inflightRef.current = { scope, mode: remoteMode, promise: run };
       return run;
     },
-    [contextKey, doRefresh],
+    [doRefresh, scope],
   );
 
   const runRemoteAction = useCallback(
     async (
       mode: SourceControlRemoteActionMode = "contextual",
     ): Promise<SourceControlRemoteActionResult> => {
+      if (scopeRef.current !== scope || !enabledRef.current || !actionsAllowed || stateRef.current.disabledReason) {
+        return { ok: false, action: null, blocked: "no-repo" };
+      }
       const { repo, status } = stateRef.current;
       if (!repo || !status) {
         return { ok: false, action: null, blocked: "no-repo" };
@@ -492,39 +641,47 @@ export function useSourceControl(
         return { ok: false, action: null, blocked: "diverged" };
       }
 
-      setState((current) => ({ ...current, busyAction: action }));
-      const actionContextKey = contextKeyRef.current;
+      const actionId = ++remoteActionIdRef.current;
+      const actionRequestId = ++requestIdRef.current;
+      inflightRef.current = null;
       const isCurrentContext = () =>
-        actionContextKey === contextKeyRef.current;
+        scopeRef.current === scope && actionId === remoteActionIdRef.current;
+      const isCurrentAction = () =>
+        isCurrentContext() && actionRequestId === requestIdRef.current;
+      setState((current) => isCurrentAction()
+        ? { ...(current.scope === scope ? current : stateRef.current), busyAction: action }
+        : current);
 
       try {
         if (action === "fetch") {
           await native.gitFetch(repo.repoRoot);
+          if (!isCurrentAction()) return { ok: false, action };
           touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
         } else if (action === "pull") {
           await native.gitFetch(repo.repoRoot);
+          if (!isCurrentAction()) return { ok: false, action };
           touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
           await native.gitPullFfOnly(repo.repoRoot);
         } else {
           await native.gitPush(repo.repoRoot);
         }
-        if (isCurrentContext()) {
-          setState((current) => ({ ...current, lastRemoteError: null }));
+        if (isCurrentAction()) {
+          setState((current) => isCurrentAction() ? { ...current, lastRemoteError: null } : current);
           await refresh({ remote: "never" });
         }
         return { ok: true, action };
       } catch (error) {
         const message = normalizeError(error);
-        if (isCurrentContext()) {
-          setState((current) => ({ ...current, lastRemoteError: message }));
+        if (isCurrentAction()) {
+          setState((current) => isCurrentAction() ? { ...current, lastRemoteError: message } : current);
           await refresh({ remote: "never" }).catch(() => {});
         }
         return { ok: false, action, error: message };
       } finally {
-        setState((current) => ({ ...current, busyAction: null }));
+        setState((current) => isCurrentContext() ? { ...current, busyAction: null } : current);
       }
     },
-    [refresh],
+    [actionsAllowed, refresh, scope],
   );
 
   useEffect(() => {
@@ -546,12 +703,10 @@ export function useSourceControl(
       });
       switch (plan) {
         case "refresh":
-          void refresh({ remote: "never" });
+          if (autoRefresh) void refresh({ remote: "never" });
           return;
         case "reuse":
-          setState((s) =>
-            s.contextPath === contextPath ? s : { ...s, contextPath },
-          );
+          setState(stateRef.current);
           return;
         case "clear":
           // Drop any refresh still in flight for the context we just left.
@@ -585,10 +740,10 @@ export function useSourceControl(
         window.clearTimeout(idle as number);
       }
     };
-  }, [refresh, contextPath, enabled, live]);
+  }, [refresh, contextPath, enabled, live, autoRefresh]);
 
   useEffect(() => {
-    if (!enabled || !live) return;
+    if (!enabled || !live || !autoRefresh) return;
     let timer = 0;
     const onFocus = () => {
       if (timer) window.clearTimeout(timer);
@@ -604,27 +759,66 @@ export function useSourceControl(
       window.removeEventListener("focus", onFocus);
       if (timer) window.clearTimeout(timer);
     };
-  }, [refresh, enabled, live]);
+  }, [refresh, enabled, live, autoRefresh]);
+
+  useEffect(() => {
+    if (!enabled || !live || !autoRefresh || !discoveryPath || !isTauri()) return;
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const queue = createTrailingRefresh(async () => {
+      // A manual or focus refresh already underway may have read the old files.
+      while (alive && inflightRef.current?.scope === scope) {
+        await inflightRef.current.promise.catch(() => {});
+      }
+      if (alive) await refresh({ remote: "never" });
+    });
+    const schedule = (paths: string[]) => {
+      if (!alive || !paths.some((path) => repositoryContainsContext(
+        discoveryPath, workspaceCanonicalToLogical(path, workspaceEnv) ?? path,
+      ))) return;
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        queue.request();
+      }, 120);
+    };
+    const listeners = [
+      listenFileWritten(({ path }) => schedule([path])).catch(() => undefined),
+      listenFsChanged(schedule).catch(() => undefined),
+    ];
+    return () => {
+      alive = false;
+      queue.dispose();
+      clearTimeout(timer);
+      for (const listener of listeners) void listener.then((unlisten) => unlisten?.());
+    };
+  }, [autoRefresh, discoveryPath, enabled, live, refresh, scope, workspaceEnv]);
 
   return useMemo<SourceControlSummary>(
     () => ({
-      contextPath: state.contextPath,
-      repo: state.repo,
-      status: state.status,
-      repositories: state.repositories,
-      changedCount: state.status?.changedFiles.length ?? 0,
-      upstream: state.status?.upstream ?? state.repo?.upstream ?? null,
-      ahead: state.status?.ahead ?? 0,
-      behind: state.status?.behind ?? 0,
-      hasRepo: state.hasRepo,
-      isLoading: state.isLoading,
-      localError: state.localError,
-      busyAction: state.busyAction,
-      lastRemoteError: state.lastRemoteError,
+      contextPath: visibleState.contextPath,
+      actionsAllowed: enabled && actionsAllowed && visibleState.scopeKey === contextKey && !visibleState.disabledReason,
+      disabledReason: disabledReason ?? visibleState.disabledReason ?? null,
+      scopeKey: contextKey,
+      scopeIdentity: workspaceKey,
+      allowRepositoryFallback,
+      isCurrent: () => scopeRef.current === scope && enabledRef.current && actionsAllowed && !stateRef.current.disabledReason,
+      repo: actionsAllowed ? visibleState.repo : null,
+      status: visibleState.status,
+      repositories: visibleState.repositories,
+      ...summarizeWorkspaceChanges(visibleState.repositories, visibleState.status),
+      upstream: visibleState.status?.upstream ?? visibleState.repo?.upstream ?? null,
+      ahead: visibleState.status?.ahead ?? 0,
+      behind: visibleState.status?.behind ?? 0,
+      hasRepo: visibleState.hasRepo,
+      isLoading: visibleState.isLoading,
+      localError: visibleState.localError,
+      busyAction: visibleState.busyAction,
+      lastRemoteError: visibleState.lastRemoteError,
       applyStatus,
       refresh,
       runRemoteAction,
     }),
-    [state, applyStatus, refresh, runRemoteAction],
+    [visibleState, enabled, actionsAllowed, allowRepositoryFallback, disabledReason, contextKey, scope, applyStatus, refresh, runRemoteAction, workspaceKey],
   );
 }

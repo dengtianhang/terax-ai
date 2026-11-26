@@ -6,5 +6,6 @@ export {
   parseWorkspaceScopeKey,
   useWorkspaceEnvStore,
   workspaceScopeKey,
+  workspaceCanonicalToLogical,
   type WorkspaceEnv,
 } from "./env";

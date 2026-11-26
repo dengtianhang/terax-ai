@@ -70,11 +70,31 @@ export type GitHistorySearchHandle = {
   clearQuery: () => void;
 };
 
+export function createGitHistoryReaderScope() {
+  let active = true;
+  let generation = 0;
+  return {
+    begin() {
+      const request = ++generation;
+      return () => active && request === generation;
+    },
+    invalidate() {
+      generation++;
+    },
+    dispose() {
+      active = false;
+      generation++;
+    },
+  };
+}
+
 type Props = {
   repoRoot: string;
   onOpenCommitFile: (input: CommitFileDiffOpenInput) => void;
   /** Lets the header search bar drive commit filtering for the active pane. */
   onSearchHandle?: (handle: GitHistorySearchHandle | null) => void;
+  /** Owner scope gate for requests that may outlive the visible reader. */
+  isCurrent?: () => boolean;
 };
 
 type LoadStatus = "idle" | "initial" | "more" | "error";
@@ -193,7 +213,14 @@ export function GitHistoryPane({
   repoRoot,
   onOpenCommitFile,
   onSearchHandle,
+  isCurrent,
 }: Props) {
+  const ownerRef = useRef(isCurrent);
+  ownerRef.current = isCurrent;
+  const readerIsCurrent = useCallback(
+    () => ownerRef.current?.() ?? true,
+    [],
+  );
   const [commits, setCommits] = useState<GitLogEntry[]>([]);
   const [loadStatus, setLoadStatus] = useState<LoadStatus>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -315,24 +342,26 @@ export function GitHistoryPane({
   });
 
   const loadInitial = useCallback(async () => {
+    if (!readerIsCurrent()) return;
     const requestId = ++requestIdRef.current;
     setLoadStatus("initial");
     setError(null);
     setEndReached(false);
     try {
       const entries = await native.gitLog(repoRoot, { limit: PAGE_SIZE });
-      if (requestId !== requestIdRef.current) return;
+      if (!readerIsCurrent() || requestId !== requestIdRef.current) return;
       setCommits(entries);
       setLoadStatus("idle");
       if (entries.length < PAGE_SIZE) setEndReached(true);
     } catch (err) {
-      if (requestId !== requestIdRef.current) return;
+      if (!readerIsCurrent() || requestId !== requestIdRef.current) return;
       setError(normalizeError(err));
       setLoadStatus("error");
     }
-  }, [repoRoot]);
+  }, [repoRoot, readerIsCurrent]);
 
   const loadMore = useCallback(async () => {
+    if (!readerIsCurrent()) return;
     if (inflightMoreRef.current || endReached) return;
     if (loadStatus !== "idle") return;
     const last = commits[commits.length - 1];
@@ -344,6 +373,7 @@ export function GitHistoryPane({
         limit: PAGE_SIZE,
         beforeSha: last.sha,
       });
+      if (!readerIsCurrent()) return;
       setCommits((prev) => {
         const seen = new Set(prev.map((c) => c.sha));
         const merged = [...prev];
@@ -353,12 +383,14 @@ export function GitHistoryPane({
       if (entries.length < PAGE_SIZE) setEndReached(true);
       setLoadStatus("idle");
     } catch (err) {
-      setError(normalizeError(err));
-      setLoadStatus("error");
+      if (readerIsCurrent()) {
+        setError(normalizeError(err));
+        setLoadStatus("error");
+      }
     } finally {
       inflightMoreRef.current = false;
     }
-  }, [commits, endReached, loadStatus, repoRoot]);
+  }, [commits, endReached, loadStatus, repoRoot, readerIsCurrent]);
 
   useEffect(() => {
     filesInflightRef.current.clear();
@@ -367,24 +399,30 @@ export function GitHistoryPane({
     setCommits([]);
     setOpenAnchor(null);
     void loadInitial();
+    return () => {
+      requestIdRef.current++;
+      inflightMoreRef.current = false;
+      filesInflightRef.current.clear();
+    };
   }, [bumpFiles, loadInitial]);
 
   useEffect(() => {
+    if (!readerIsCurrent()) return;
     let cancelled = false;
     native
       .gitRemoteUrl(repoRoot)
       .then((url) => {
-        if (cancelled) return;
+        if (cancelled || !readerIsCurrent()) return;
         setRemoteWeb(parseRemoteWebUrl(url));
       })
       .catch(() => {
-        if (cancelled) return;
+        if (cancelled || !readerIsCurrent()) return;
         setRemoteWeb(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [repoRoot]);
+  }, [repoRoot, readerIsCurrent]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -424,7 +462,7 @@ export function GitHistoryPane({
 
   const fetchFiles = useCallback(
     async (sha: string) => {
-      if (filesInflightRef.current.has(sha)) return;
+      if (!readerIsCurrent() || filesInflightRef.current.has(sha)) return;
       const cache = filesCacheRef.current;
       const existing = cache.get(sha);
       if (existing && existing.state !== "error") return;
@@ -433,6 +471,7 @@ export function GitHistoryPane({
       bumpFiles();
       try {
         const files = await native.gitCommitFiles(repoRoot, sha);
+        if (!readerIsCurrent()) return;
         cache.set(sha, { state: "loaded", files });
         while (cache.size > FILES_CACHE_LIMIT) {
           const oldest = cache.keys().next().value;
@@ -441,13 +480,15 @@ export function GitHistoryPane({
         }
         bumpFiles();
       } catch (err) {
-        cache.set(sha, { state: "error", error: normalizeError(err) });
-        bumpFiles();
+        if (readerIsCurrent()) {
+          cache.set(sha, { state: "error", error: normalizeError(err) });
+          bumpFiles();
+        }
       } finally {
         filesInflightRef.current.delete(sha);
       }
     },
-    [repoRoot],
+    [repoRoot, readerIsCurrent, bumpFiles],
   );
 
   const handleRowClick = useCallback(
@@ -483,6 +524,7 @@ export function GitHistoryPane({
 
   const handleFileOpen = useCallback(
     (commit: GitLogEntry, file: GitCommitFileChange) => {
+      if (!readerIsCurrent()) return;
       onOpenCommitFile({
         repoRoot,
         sha: commit.sha,
@@ -493,7 +535,7 @@ export function GitHistoryPane({
       });
       setOpenAnchor(null);
     },
-    [onOpenCommitFile, repoRoot],
+    [onOpenCommitFile, repoRoot, readerIsCurrent],
   );
 
   const copyToClipboard = useCallback(async (value: string) => {

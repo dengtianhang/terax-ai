@@ -55,6 +55,22 @@ describe("agent signal fan-out", () => {
     expect(seen).toBe("attention");
   });
 
+  it("clears Gemini tab attention when approval ends and keeps the agent icon", async () => {
+    const mod = await load();
+    await mod.ensureAgentActivityListener();
+    const id = 4;
+    native.emit?.({ payload: { id, kind: "started", agent: "gemini" } });
+    native.emit?.({ payload: { id, kind: "attention" } });
+    expect(mod.useAgentActivityStore.getState().phases[id]).toBe("attention");
+
+    native.emit?.({ payload: { id, kind: "idle" } });
+    const { phases, agents } = mod.useAgentActivityStore.getState();
+    expect(mod.tabAgentStatus(phases, agents, [id])).toEqual({
+      state: "idle",
+      agent: "gemini",
+    });
+  });
+
   it("stops delivering after unsubscribe and survives a throwing handler", async () => {
     const mod = await load();
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);

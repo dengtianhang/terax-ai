@@ -1,4 +1,13 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRestoreDiffChunk {
+    pub path: String,
+    pub expected_index: String,
+    pub expected_worktree: String,
+    pub content: String,
+}
 
 pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const NETWORK_TIMEOUT_SECS: u64 = 120;

@@ -18,6 +18,9 @@ use terax_control_protocol::{
 
 use crate::modules::{fs, workspace};
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod file_launch;
+
 const CONTROL_EVENT: &str = "terax:control-request";
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(7);
@@ -34,6 +37,8 @@ struct RuntimeInfo {
     descriptor_path: PathBuf,
     cli_path: Option<PathBuf>,
     launcher_dir: Option<PathBuf>,
+    #[cfg(not(target_os = "macos"))]
+    file_launch: Option<file_launch::Registration>,
 }
 
 struct ControlCore {
@@ -69,6 +74,13 @@ pub struct ShellControlEnv {
 }
 
 impl ControlState {
+    #[cfg(not(target_os = "macos"))]
+    pub fn mark_window_focused(&self) {
+        if let Some(registration) = self.0.runtime.get().and_then(|runtime| runtime.file_launch.as_ref()) {
+            registration.mark_focused();
+        }
+    }
+
     pub fn shell_env(&self, pane_id: u32) -> Option<ShellControlEnv> {
         if self.0.shutting_down.load(Ordering::Acquire) {
             return None;
@@ -91,6 +103,10 @@ impl ControlState {
         self.0.frontend_ready.store(false, Ordering::Release);
         if let Some(runtime) = self.0.runtime.get() {
             remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
+            #[cfg(not(target_os = "macos"))]
+            if let Some(registration) = &runtime.file_launch {
+                registration.remove();
+            }
             if let Some(dir) = &runtime.launcher_dir {
                 remove_launcher_dir(dir);
             }
@@ -102,7 +118,11 @@ impl ControlState {
     }
 }
 
-pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
+pub fn start(
+    app: tauri::AppHandle,
+    state: ControlState,
+    publish_cli_descriptor: bool,
+) -> Result<(), String> {
     if state.0.runtime.get().is_some() {
         return Err("control server already initialized".to_string());
     }
@@ -133,21 +153,31 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         pid: std::process::id(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    if let Err(error) = write_descriptor(&descriptor_path, &descriptor) {
-        if let Some(dir) = &launcher_dir {
-            remove_launcher_dir(dir);
+    if publish_cli_descriptor {
+        if let Err(error) = write_descriptor(&descriptor_path, &descriptor) {
+            if let Some(dir) = &launcher_dir {
+                remove_launcher_dir(dir);
+            }
+            return Err(error);
         }
-        return Err(error);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    let file_launch = file_launch::Registration::new(&app.config().identifier, &address);
     if let Err(runtime) = state.0.runtime.set(RuntimeInfo {
         address,
         token,
         descriptor_path,
         cli_path: cli_path.clone(),
         launcher_dir,
+        #[cfg(not(target_os = "macos"))]
+        file_launch,
     }) {
         remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
+        #[cfg(not(target_os = "macos"))]
+        if let Some(registration) = &runtime.file_launch {
+            registration.remove();
+        }
         if let Some(dir) = &runtime.launcher_dir {
             remove_launcher_dir(dir);
         }
@@ -317,6 +347,34 @@ fn route_request(
             "control server is not initialized",
         );
     };
+    #[cfg(not(target_os = "macos"))]
+    if request.method == file_launch::METHOD {
+        if !runtime.file_launch.as_ref().is_some_and(|registration| {
+            constant_time_eq(request.token.as_bytes(), registration.token().as_bytes())
+        }) {
+            return ControlResponse::failure(request.id, "unauthorized", "invalid file launch token");
+        }
+        let Ok(paths) = serde_json::from_value::<Vec<String>>(request.params) else {
+            return ControlResponse::failure(request.id, "invalid_params", "expected absolute file paths");
+        };
+        if paths.is_empty() || paths.len() > file_launch::MAX_FILES {
+            return ControlResponse::failure(request.id, "invalid_params", "invalid file count");
+        }
+        let mut verified = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !Path::new(&path).is_absolute() {
+                return ControlResponse::failure(request.id, "invalid_params", "expected absolute file paths");
+            }
+            match normalize_open_target(OpenParams { path, line: None, column: None, focus: true }) {
+                Ok((_, canonical)) => verified.push(fs::to_canon(canonical)),
+                Err((code, error)) => return ControlResponse::failure(request.id, code, error),
+            }
+        }
+        // The desktop launch token is separate from the terminal's CLI token.
+        // Opening an explicit file does not authorize its parent as a workspace.
+        request.params = json!(verified);
+        return forward_to_frontend(request, app, state);
+    }
     if !constant_time_eq(request.token.as_bytes(), runtime.token.as_bytes()) {
         return ControlResponse::failure(request.id, "unauthorized", "invalid control token");
     }
@@ -601,9 +659,7 @@ fn write_descriptor(path: &Path, descriptor: &ControlDescriptor) -> Result<(), S
     temp.as_file()
         .sync_all()
         .map_err(|error| format!("sync control descriptor: {error}"))?;
-    temp.persist(path)
-        .map_err(|error| format!("publish control descriptor: {}", error.error))?;
-    Ok(())
+    fs::file::persist_atomic(temp, path).map_err(|error| format!("publish control descriptor: {error}"))
 }
 
 fn remove_own_descriptor(path: &Path, token: &str) {
@@ -876,6 +932,8 @@ mod tests {
                 address: "127.0.0.1:4312".into(),
                 token: "a".repeat(64),
                 descriptor_path: PathBuf::from("unused-control.json"),
+                #[cfg(not(target_os = "macos"))]
+                file_launch: None,
                 cli_path: None,
                 launcher_dir: None,
             })

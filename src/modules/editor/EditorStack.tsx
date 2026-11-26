@@ -1,9 +1,11 @@
 import { cn, isMarkdownPath } from "@/lib/utils";
 import { MarkdownViewToggle } from "@/modules/markdown";
-import { MarkdownPreviewPaneLazy } from "@/modules/markdown/MarkdownPreviewPaneLazy";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { LOCAL_WORKSPACE, workspaceScopeKey } from "@/modules/workspace";
 import type { EditorTab, Tab } from "@/modules/tabs";
 import { useEffect, useRef, useState } from "react";
-import { EditorPane, type EditorPaneHandle } from "./EditorPane";
+import type { EditorPaneHandle } from "./EditorPane";
+import { MarkdownSplitEditor } from "./MarkdownSplitEditor";
 
 type Props = {
   tabs: Tab[];
@@ -24,6 +26,7 @@ export function EditorStack({
   onSetMarkdownView,
   onSetMarkdownSplit,
 }: Props) {
+  const spaces = useSpaces((state) => state.spaces);
   const editors = tabs.filter(
     (tab): tab is EditorTab => tab.kind === "editor" && !tab.cold,
   );
@@ -94,15 +97,18 @@ export function EditorStack({
       {editors.map((tab) => {
         const visible = tab.id === activeId;
         const markdown = isMarkdownPath(tab.path);
+        const rendered = markdown && tab.markdownView === "rendered";
         const split = markdown && tab.markdownSplit === true;
         const setMode = (mode: "rendered" | "raw" | "split") => {
           if (mode === "split") {
             if (!tab.dirty) {
+              if (rendered) onSetMarkdownView(tab.id, "raw");
               setSplitRoots((current) => new Set(current).add(tab.id));
               onSetMarkdownSplit(tab.id, true);
             }
             return;
           }
+          if (mode === "rendered" && tab.dirty) return;
           if (split || splitRoots.has(tab.id)) {
             setSplitRoots((current) => {
               const next = new Set(current);
@@ -113,7 +119,7 @@ export function EditorStack({
           }
           onSetMarkdownView(tab.id, mode);
         };
-        const splitActive = split || splitRoots.has(tab.id);
+        const splitActive = !rendered && (split || splitRoots.has(tab.id));
         return (
           <div
             key={tab.id}
@@ -126,7 +132,7 @@ export function EditorStack({
             <div className="relative h-full overflow-hidden bg-background">
               {markdown && (
                 <MarkdownViewToggle
-                  mode={splitActive ? "split" : "raw"}
+                  mode={rendered ? "rendered" : splitActive ? "split" : "raw"}
                   onChange={setMode}
                   showSplit
                   splitDisabled={tab.dirty}
@@ -135,30 +141,17 @@ export function EditorStack({
                   renderedHint="保存文件后才能切换到视图"
                 />
               )}
-              <div className="relative h-full overflow-hidden">
-                <div
-                  className="h-full"
-                  style={{ width: splitActive ? "50%" : "100%" }}
-                >
-                  <EditorPane
-                    ref={getRefCallback(tab.id)}
-                    path={tab.path}
-                    overrideLanguage={tab.overrideLanguage}
-                    onDirtyChange={getDirtyCallback(tab.id)}
-                    onClose={getCloseCallback(tab.id)}
-                  />
-                </div>
-                {splitActive && (
-                  <div className="absolute inset-y-0 right-0 w-1/2 overflow-hidden border-l border-border/60">
-                    <MarkdownPreviewPaneLazy
-                      path={tab.path}
-                      visible={visible}
-                      onSetView={() => undefined}
-                      showViewToggle={false}
-                    />
-                  </div>
-                )}
-              </div>
+              <MarkdownSplitEditor
+                key={JSON.stringify([tab.id, tab.spaceId, tab.path, workspaceScopeKey(spaces.find((space) => space.id === tab.spaceId)?.env ?? LOCAL_WORKSPACE)])}
+                path={tab.path}
+                overrideLanguage={tab.overrideLanguage}
+                split={splitActive}
+                rendered={rendered}
+                visible={visible}
+                registerHandle={getRefCallback(tab.id)}
+                onDirtyChange={getDirtyCallback(tab.id)}
+                onClose={getCloseCallback(tab.id)}
+              />
             </div>
           </div>
         );

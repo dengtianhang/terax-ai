@@ -1,3 +1,16 @@
+import type { GitRepositorySnapshot } from "@/modules/ai/lib/native";
+
+export function selectedRepositorySnapshot(
+  repositories: GitRepositorySnapshot[],
+  selectedRoot: string | null,
+  contextRoot: string | null,
+  allowFallback = true,
+): GitRepositorySnapshot | undefined {
+  return repositories.find(({ repo }) => repo.repoRoot === selectedRoot)
+    ?? repositories.find(({ repo }) => repo.repoRoot === contextRoot)
+    ?? (allowFallback ? repositories[0] : undefined);
+}
+
 export function nextExpandedRepository(
   current: Set<string>,
   requested: string,

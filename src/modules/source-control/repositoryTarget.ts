@@ -13,6 +13,14 @@ const FOLLOW_CONTEXT: SourceControlRepositoryTarget = {
   mode: "follow-context",
 };
 
+export function repositoryContextKey(
+  spaceId: string,
+  workspaceKey: string,
+  spaceRoot: string | null,
+): string {
+  return JSON.stringify([spaceId, workspaceKey, spaceRoot]);
+}
+
 function targetScopeKey(spaceId: string, workspaceKey: string): string {
   return `${spaceId}\0${workspaceKey}`;
 }
@@ -63,6 +71,17 @@ export function clearRepositoryTargetForSpace(
   return next;
 }
 
+export function activeRepositoryContentPath(tab: Tab | undefined): string | null {
+  if (tab?.kind === "editor" || tab?.kind === "markdown" || tab?.kind === "ai-diff") return tab.path;
+  if (tab?.kind === "git-history") return tab.repoRoot;
+  if (tab?.kind === "git-diff" || tab?.kind === "git-commit-file") {
+    return /^([A-Za-z]:|\/|\\)/.test(tab.path)
+      ? tab.path
+      : `${tab.repoRoot.replace(/[\\/]+$/, "")}/${tab.path}`;
+  }
+  return null;
+}
+
 export function activeRepositoryContextPath({
   activeTab,
   activeTerminalLeafCwd,
@@ -77,7 +96,9 @@ export function activeRepositoryContextPath({
   if (activeTab?.kind === "terminal") {
     return activeTerminalLeafCwd ?? explorerRoot ?? workspaceFallbackPath;
   }
-  if (activeTab?.kind === "editor") return dirname(activeTab.path);
+  if (activeTab?.kind === "editor" || activeTab?.kind === "markdown" || activeTab?.kind === "ai-diff") {
+    return dirname(activeTab.path);
+  }
   if (activeTab?.kind === "git-diff") return activeTab.repoRoot;
   if (activeTab?.kind === "git-commit-file") return activeTab.repoRoot;
   if (activeTab?.kind === "git-history") return activeTab.repoRoot;

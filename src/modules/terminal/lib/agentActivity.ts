@@ -76,13 +76,15 @@ export function clearAgentActivity(id: number): void {
  * pty, or `null` to ignore. Pure so the mapping stays unit-testable. */
 export function phaseForSignal(
   kind: string,
-): Exclude<AgentPhase, "idle"> | "exited" | null {
+): AgentPhase | "exited" | null {
   switch (kind) {
     case "started":
     case "working":
       return "working";
     case "attention":
       return "attention";
+    case "idle":
+      return "idle";
     case "finished":
       return "finished";
     case "exited":
@@ -135,7 +137,7 @@ function applySignal(payload: AgentSignal): void {
 }
 
 // The Rust detector arms via the Claude Code / Codex / Gemini OSC 777 marker and
-// reports per-pty lifecycle: started, working, attention, finished, exited.
+// reports per-pty lifecycle: started, working, attention, idle, finished, exited.
 export function ensureAgentActivityListener(): Promise<void> {
   if (listenerReady) return listenerReady;
   listenerReady = listen<AgentSignal>("terax:agent-signal", (e) => {
@@ -168,7 +170,7 @@ export type AgentTabStatus = {
 };
 
 // Highest-severity phase across the tab's ptys wins: attention > working >
-// finished > idle. Surface an agent name for working and acknowledged idle
+// finished > idle. Surface an agent name for working and idle
 // sessions so the tab keeps the active agent's brand icon.
 export function tabAgentStatus(
   phases: Record<number, AgentPhase>,

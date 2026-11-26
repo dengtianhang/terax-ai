@@ -1,4 +1,10 @@
 import {
+  DEFAULT_LOCALE,
+  isLocale,
+  type Locale,
+  normalizeLocale,
+} from "@/lib/i18n/locale";
+import {
   type AutocompleteProviderId,
   type CustomEndpoint,
   DEFAULT_AUTOCOMPLETE_MODEL,
@@ -120,6 +126,7 @@ export const EDITOR_THEME_LABELS: Record<EditorThemeId, string> = {
 
 export type Preferences = {
   theme: ThemePref;
+  locale: Locale;
   themeId: string;
   backgroundKind: BackgroundKind;
   backgroundImageId: string | null;
@@ -157,6 +164,7 @@ export type Preferences = {
   editorWordWrapColumn: number;
   showHidden: boolean;
   explorerGitDecorations: boolean;
+  sourceControlAutoRefresh: boolean;
   terminalRenderer: "auto" | "webgl";
   terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
@@ -213,6 +221,7 @@ export type LspCustomServer = {
 
 const STORE_PATH = "terax-settings.json";
 const KEY_THEME = "theme";
+const KEY_LOCALE = "locale";
 const KEY_THEME_ID = "themeId";
 const KEY_BG_KIND = "backgroundKind";
 const KEY_BG_IMAGE_ID = "backgroundImageId";
@@ -253,6 +262,7 @@ const KEY_EDITOR_WORD_WRAP_COLUMN = "editorWordWrapColumn";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
+const KEY_SOURCE_CONTROL_AUTO_REFRESH = "sourceControlAutoRefresh";
 const KEY_TERMINAL_RENDERER = "terminalRenderer";
 const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
@@ -308,6 +318,7 @@ export const TERMINAL_SCROLLBACK_PRESETS = [
 
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: "system",
+  locale: DEFAULT_LOCALE,
   themeId: DEFAULT_THEME_ID,
   backgroundKind: "none",
   backgroundImageId: null,
@@ -346,8 +357,9 @@ export const DEFAULT_PREFERENCES: Preferences = {
   vimMode: false,
   editorWordWrap: false,
   editorWordWrapColumn: EDITOR_WORD_WRAP_COLUMN_DEFAULT,
-  showHidden: false,
+  showHidden: true,
   explorerGitDecorations: true,
+  sourceControlAutoRefresh: true,
   terminalRenderer: "auto",
   terminalScreenReader: false,
   terminalCursorBlink: false,
@@ -378,10 +390,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
 
 const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
 
-// LazyStore.onChange only fires within the writing process. The settings
-// page lives in a separate webview, so writes there never reach the main
-// window's subscribers. Mirror every setter through a Tauri event so any
-// window can listen.
+// Broadcast after save so all windows, including the writer, see committed prefs.
 const PREFS_CHANGED_EVENT = "terax://prefs-changed";
 
 async function writePref<T>(key: string, value: T): Promise<void> {
@@ -396,8 +405,10 @@ export async function loadPreferences(): Promise<Preferences> {
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
+  const autoRefresh = map.get(KEY_SOURCE_CONTROL_AUTO_REFRESH);
   return {
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
+    locale: normalizeLocale(map.get(KEY_LOCALE)),
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
       get<BackgroundKind>(KEY_BG_KIND) ?? DEFAULT_PREFERENCES.backgroundKind,
@@ -505,6 +516,10 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
+    sourceControlAutoRefresh:
+      typeof autoRefresh === "boolean"
+        ? autoRefresh
+        : DEFAULT_PREFERENCES.sourceControlAutoRefresh,
     terminalRenderer:
       get<string>(KEY_TERMINAL_RENDERER) === "webgl" ? "webgl" : "auto",
     terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
@@ -603,6 +618,11 @@ export async function setLspCustomServers(
 
 export async function setTheme(value: ThemePref): Promise<void> {
   await writePref(KEY_THEME, value);
+}
+
+export async function setLocale(value: Locale): Promise<void> {
+  if (!isLocale(value)) throw new TypeError("Invalid locale");
+  await writePref(KEY_LOCALE, value);
 }
 
 export async function setThemeId(value: string): Promise<void> {
@@ -799,6 +819,10 @@ export async function setExplorerGitDecorations(value: boolean): Promise<void> {
   await writePref(KEY_EXPLORER_GIT_DECORATIONS, value);
 }
 
+export async function setSourceControlAutoRefresh(value: boolean): Promise<void> {
+  await writePref(KEY_SOURCE_CONTROL_AUTO_REFRESH, value);
+}
+
 export async function setTerminalRenderer(
   value: "auto" | "webgl",
 ): Promise<void> {
@@ -961,6 +985,7 @@ export async function onPreferencesChange(
 ): Promise<UnlistenFn> {
   const map: Record<string, PrefKey> = {
     [KEY_THEME]: "theme",
+    [KEY_LOCALE]: "locale",
     [KEY_THEME_ID]: "themeId",
     [KEY_BG_KIND]: "backgroundKind",
     [KEY_BG_IMAGE_ID]: "backgroundImageId",
@@ -998,6 +1023,7 @@ export async function onPreferencesChange(
     [KEY_EDITOR_WORD_WRAP_COLUMN]: "editorWordWrapColumn",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
+    [KEY_SOURCE_CONTROL_AUTO_REFRESH]: "sourceControlAutoRefresh",
     [KEY_TERMINAL_RENDERER]: "terminalRenderer",
     [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
@@ -1025,23 +1051,30 @@ export async function onPreferencesChange(
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
   };
-  // Same-process writes still fire onChange immediately; cross-window writes
-  // arrive via the Tauri event emitted by writePref().
-  const unsubLocal = await store.onChange<unknown>((key, value) => {
+  const notify = (key: string, value: unknown) => {
     const mapped = map[key];
-    if (mapped) cb(mapped, value);
-  });
-  const unsubEvent = await listen<{ key: string; value: unknown }>(
-    PREFS_CHANGED_EVENT,
-    (e) => {
-      const mapped = map[e.payload.key];
-      if (mapped) cb(mapped, e.payload.value);
-    },
-  );
-  return () => {
-    unsubLocal();
-    unsubEvent();
+    if (mapped === "sourceControlAutoRefresh" && typeof value !== "boolean")
+      return;
+    if (mapped) cb(mapped, mapped === "locale" ? normalizeLocale(value) : value);
   };
+  const unsubLocal = await store.onChange<unknown>((key, value) => {
+    // The plugin broadcasts during set, before save can succeed.
+    if (key !== KEY_LOCALE && key !== KEY_SOURCE_CONTROL_AUTO_REFRESH)
+      notify(key, value);
+  });
+  try {
+    const unsubEvent = await listen<{ key: string; value: unknown }>(
+      PREFS_CHANGED_EVENT,
+      ({ payload }) => notify(payload.key, payload.value),
+    );
+    return () => {
+      unsubLocal();
+      unsubEvent();
+    };
+  } catch (error) {
+    unsubLocal();
+    throw error;
+  }
 }
 
 // API key changes are stored in OS keychain (not the prefs store),

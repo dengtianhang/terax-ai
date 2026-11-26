@@ -8,6 +8,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import type { SearchHit, SearchScope } from "@/modules/search";
 import { FileIcon } from "@/modules/explorer/FileIcon";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
@@ -25,7 +26,8 @@ import {
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { COMMAND_GROUPS } from "./commands";
 import { useCommandHistory } from "./hooks/useCommandHistory";
 import {
@@ -42,8 +44,8 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   initialMode?: "commands" | "content";
   commandItems: PaletteItem[];
-  workspaceRoot: string | null;
-  onOpenContentHit: (path: string, line: number) => void;
+  searchScope: SearchScope | null;
+  onOpenContentHit: (scope: SearchScope, hit: SearchHit, isCurrent?: () => boolean) => Promise<"opened" | "stale" | "unavailable">;
   insertCommand: ((cmd: string) => void) | null;
 };
 
@@ -55,10 +57,11 @@ export function CommandPalette({
   onOpenChange,
   initialMode,
   commandItems,
-  workspaceRoot,
+  searchScope,
   onOpenContentHit,
   insertCommand,
 }: Props) {
+  const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState("");
   const [value, setValue] = useState("");
   const [page, setPage] = useState<"root" | "themes">("root");
@@ -70,10 +73,18 @@ export function CommandPalette({
   const themeFilter = inThemes ? query.trim() : "";
 
   const content = useContentSearch(
-    workspaceRoot,
-    parsed.term,
+    searchScope,
+    parsed.mode === "content" ? query.slice(1) : parsed.term,
     open && !inThemes && parsed.mode === "content",
+    composing,
   );
+  const contentIdentity = useRef("");
+  const contentVersion = useRef(0);
+  if (open) {
+    const identity = JSON.stringify([searchScope, query, content.requestId]);
+    if (contentIdentity.current !== identity) contentVersion.current++;
+    contentIdentity.current = identity;
+  }
   const history = useCommandHistory(
     parsed.term,
     open && !inThemes && parsed.mode === "history",
@@ -99,6 +110,7 @@ export function CommandPalette({
   }, [inThemes, themeFilter, customThemes]);
 
   const resetPalette = useCallback(() => {
+    setComposing(false);
     setQuery("");
     setValue("");
     setPage("root");
@@ -112,6 +124,8 @@ export function CommandPalette({
     },
     [onOpenChange, resetPalette],
   );
+
+  useEffect(() => { if (!open || inThemes || parsed.mode !== "content") setComposing(false); }, [open, inThemes, parsed.mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -168,10 +182,16 @@ export function CommandPalette({
   );
 
   const openContent = useCallback(
-    (path: string, line: number) => {
-      runAfterClose(() => onOpenContentHit(path, line));
+    (hit: SearchHit) => {
+      const scope = content.scope;
+      if (!scope) return;
+      const version = contentVersion.current;
+      handleOpenChange(false);
+      void onOpenContentHit(scope, hit, () => contentVersion.current === version).then((result) => {
+        if (result === "unavailable") toast.error("Search result is unavailable. Refresh search and try again.");
+      }).catch(() => toast.error("Search result is unavailable. Refresh search and try again."));
     },
-    [onOpenContentHit, runAfterClose],
+    [content.scope, onOpenContentHit, handleOpenChange],
   );
 
   const runHistory = useCallback(
@@ -229,6 +249,9 @@ export function CommandPalette({
           id="terax-command-palette-input"
           value={query}
           onValueChange={setQuery}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={(event) => { setQuery(event.currentTarget.value); setComposing(false); }}
+          onBlur={() => setComposing(false)}
           placeholder={placeholder}
           autoFocus
         />
@@ -294,23 +317,28 @@ export function CommandPalette({
               )
             ) : parsed.mode === "content" ? (
               <CommandGroup heading="Contents">
-                {!workspaceRoot ? (
+                {!searchScope ? (
                   <StatusItem label="No workspace root" />
-                ) : parsed.term.length < CONTENT_SEARCH_MIN_QUERY ? (
+                ) : content.query.length < CONTENT_SEARCH_MIN_QUERY || !content.query.trim() ? (
                   <StatusItem label="Type at least 2 characters" />
                 ) : (
                   <AsyncBody
                     loading={content.loading}
                     error={content.error}
-                    empty={content.results.length === 0}
+                    empty={content.results.length === 0 && !content.partial}
                     emptyLabel="No matches"
                     onRetry={content.retry}
                   >
+                    {content.partial ? <>
+                      <StatusItem label="Search incomplete. Some files could not be read." />
+                      <CommandItem value="content:retry" onSelect={content.retry} className="text-[12.5px]"><span>Retry</span></CommandItem>
+                    </> : null}
+                    {content.limited ? <StatusItem label="80 matching lines shown. Narrow your search." /> : null}
                     {content.results.map((hit) => (
                       <CommandItem
                         key={`${hit.path}:${hit.line}`}
                         value={`content:${hit.path}:${hit.line}`}
-                        onSelect={() => openContent(hit.path, hit.line)}
+                        onSelect={() => openContent(hit)}
                         className="text-[12.5px]"
                       >
                         <FileIcon

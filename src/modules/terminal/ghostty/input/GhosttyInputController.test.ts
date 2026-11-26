@@ -1,4 +1,5 @@
 import type { GhosttyTerminalModelApi } from "@/modules/terminal/ghostty/GhosttyTerminalModel";
+import { readTerminalClipboard } from "@/modules/terminal/lib/terminalClipboard";
 import { readFile } from "node:fs/promises";
 import { TeraxGhostty } from "@terax/ghostty-core/adapted";
 import { describe, expect, it, vi } from "vitest";
@@ -7,6 +8,8 @@ import {
   GhosttyInputController,
   terminalMouseModifiers,
 } from "./GhosttyInputController";
+
+vi.mock("@/modules/terminal/lib/terminalClipboard", () => ({ readTerminalClipboard: vi.fn(async () => "") }));
 
 describe("terminalMouseModifiers", () => {
   it("encodes xterm Shift, Alt, and Control bits", () => {
@@ -27,6 +30,35 @@ describe("terminalMouseModifiers", () => {
 });
 
 describe("GhosttyInputController", () => {
+  it("routes plain clipboard shortcuts and preserves native input when appropriate", async () => {
+    const input = new FakeTextArea();
+    const onCopy = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const onData = vi.fn();
+    const onPaste = vi.fn(() => true);
+    const controller = new GhosttyInputController({
+      model: { ...inputModel(), encodeKey: () => Uint8Array.of(1) },
+      input: input as unknown as HTMLTextAreaElement,
+      pointerTarget: new FakeElement() as unknown as HTMLElement,
+      cellSize: () => ({ width: 10, height: 20 }), isMac: false, onCopy, onData, onPaste,
+    });
+    const key = (letter: string, code: string) => input.dispatchEvent(keyboardEvent({ key: letter, code, ctrlKey: true }));
+    try {
+      key("c", "KeyC");
+      expect(onCopy).toHaveBeenCalledOnce();
+      expect(onData).not.toHaveBeenCalled();
+      key("c", "KeyC");
+      expect(onData).toHaveBeenCalledOnce();
+      vi.mocked(readTerminalClipboard).mockResolvedValueOnce("text fixture");
+      key("v", "KeyV");
+      await Promise.resolve();
+      expect(onPaste).toHaveBeenCalledWith("text fixture");
+      key("v", "KeyV");
+      await Promise.resolve();
+      expect(onData).toHaveBeenCalledTimes(3);
+    } finally {
+      controller.dispose();
+    }
+  });
   it.each(["ghostty-vt.wasm", "ghostty-vt-scalar.wasm"])(
     "leaves macOS Command shortcuts to the application in legacy and Kitty modes (%s)",
     async (artifact) => {

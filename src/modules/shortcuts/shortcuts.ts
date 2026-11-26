@@ -34,6 +34,7 @@ export type ShortcutId =
   | "blocks.next"
   | "search.focus"
   | "explorer.search"
+  | "workspace.search"
   | "explorer.focus"
   | "explorer.toggleHidden"
   | "view.zoomIn"
@@ -260,6 +261,12 @@ export const SHORTCUTS: Shortcut[] = [
     id: "explorer.search",
     label: "Search files",
     group: "Search",
+    defaultBindings: [],
+  },
+  {
+    id: "workspace.search",
+    label: "Search saved files in workspace",
+    group: "Search",
     defaultBindings: [{ [MOD_PROP]: true, shift: true, key: "f" }],
   },
   {
@@ -451,6 +458,17 @@ export function matchBinding(
     !!e.altKey === !!binding.alt &&
     !!e.metaKey === !!binding.meta
   );
+}
+
+const diagnosticsBinding: KeyBinding = {
+  key: "d",
+  ctrl: true,
+  shift: true,
+  alt: true,
+};
+
+export function isDiagnosticsShortcut(event: KeyboardEvent): boolean {
+  return !event.repeat && matchBinding(event, diagnosticsBinding);
 }
 
 /**

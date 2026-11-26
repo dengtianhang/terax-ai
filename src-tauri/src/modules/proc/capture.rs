@@ -108,6 +108,17 @@ fn collect(reader: &Reader, grace: Duration) -> Drained {
 /// `cmd` must already pipe stdout and stderr. Blocks the calling thread, so run
 /// it on the blocking pool.
 pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<Captured> {
+    run_initialized(cmd, timeout, limits, |_| Ok(()))
+}
+
+/// Start a child that waits on stdin before doing work. The initializer can
+/// attach a lifetime guard before releasing that input.
+pub fn run_initialized<G>(
+    cmd: &mut Command,
+    timeout: Duration,
+    limits: Limits,
+    initialize: impl FnOnce(&SharedChild) -> io::Result<G>,
+) -> io::Result<Captured> {
     let child = Arc::new(SharedChild::spawn(cmd)?);
     let fail = |error: io::Error| {
         let _ = child.kill();
@@ -129,7 +140,8 @@ pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<C
     .map_err(fail)?;
     let stderr_reader = spawn_reader("terax-cap-err", stderr, limits.stderr, None).map_err(fail)?;
 
-    let (exit_code, timed_out) = match child.wait_timeout(timeout)? {
+    let guard = initialize(&child).map_err(fail)?;
+    let (exit_code, timed_out) = match child.wait_timeout(timeout).map_err(fail)? {
         Some(status) => (status.code(), false),
         None => {
             let _ = child.kill();
@@ -137,6 +149,7 @@ pub fn run(cmd: &mut Command, timeout: Duration, limits: Limits) -> io::Result<C
             (None, true)
         }
     };
+    drop(guard);
 
     let grace = if timed_out {
         KILLED_DRAIN_GRACE

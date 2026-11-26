@@ -11,6 +11,7 @@ type TerminalStackProps = ComponentProps<typeof TerminalStack>;
 type EditorStackProps = ComponentProps<typeof EditorStack>;
 type PreviewStackProps = ComponentProps<typeof PreviewStack>;
 type AiDiffStackProps = ComponentProps<typeof AiDiffStack>;
+type GitDiffStackProps = ComponentProps<typeof GitDiffStack>;
 type GitHistoryStackProps = ComponentProps<typeof GitHistoryStack>;
 
 type Props = {
@@ -22,6 +23,7 @@ type Props = {
   onCwd: TerminalStackProps["onCwd"];
   onExit: TerminalStackProps["onExit"];
   onFocusLeaf: TerminalStackProps["onFocusLeaf"];
+  onClosePane: TerminalStackProps["onClosePane"];
   registerEditorHandle: EditorStackProps["registerHandle"];
   onEditorDirtyChange: EditorStackProps["onDirtyChange"];
   onEditorCloseTab: EditorStackProps["onCloseTab"];
@@ -29,6 +31,8 @@ type Props = {
   onPreviewUrlChange: PreviewStackProps["onUrlChange"];
   onAiDiffAccept: AiDiffStackProps["onAccept"];
   onAiDiffReject: AiDiffStackProps["onReject"];
+  gitDiffSourceControl?: GitDiffStackProps["sourceControl"];
+  onOpenGitDiff?: GitDiffStackProps["onOpenDiff"];
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
@@ -54,6 +58,7 @@ export function WorkspaceSurface({
   onCwd,
   onExit,
   onFocusLeaf,
+  onClosePane,
   registerEditorHandle,
   onEditorDirtyChange,
   onEditorCloseTab,
@@ -61,6 +66,8 @@ export function WorkspaceSurface({
   onPreviewUrlChange,
   onAiDiffAccept,
   onAiDiffReject,
+  gitDiffSourceControl,
+  onOpenGitDiff,
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
@@ -93,6 +100,7 @@ export function WorkspaceSurface({
           onCwd={onCwd}
           onExit={onExit}
           onFocusLeaf={onFocusLeaf}
+          onClosePane={onClosePane}
         />
       </div>
       <div
@@ -146,7 +154,7 @@ export function WorkspaceSurface({
         className={cn(LAYER, !isGitDiffTab && "invisible pointer-events-none")}
         aria-hidden={!isGitDiffTab}
       >
-        <GitDiffStack tabs={tabs} activeId={activeId} />
+        <GitDiffStack tabs={tabs} activeId={activeId} sourceControl={gitDiffSourceControl} onOpenDiff={onOpenGitDiff} />
       </div>
       <div
         className={cn(

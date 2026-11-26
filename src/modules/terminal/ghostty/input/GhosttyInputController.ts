@@ -151,6 +151,7 @@ export type GhosttyInputControllerOptions = {
 };
 
 export class GhosttyInputController {
+  private clipboardScope = 0;
   private readonly encoder = new TextEncoder();
   private readonly isMac: boolean;
   private readonly proxy: TerminalInputProxy;
@@ -245,7 +246,24 @@ export class GhosttyInputController {
 
     if (isPasteShortcut(event, this.isMac)) {
       consume(event);
-      void readTerminalClipboard().then((text) => this.paste(text));
+      const scope = this.clipboardScope;
+      void readTerminalClipboard().then((text) => {
+        if (this.disposed || scope !== this.clipboardScope) return;
+        if (text) {
+          this.paste(text);
+        } else if (!this.isMac && !event.shiftKey) {
+          // Programs may use the native key for clipboard formats besides text.
+          const bytes = this.encodeKeyDown(event, Key.V);
+          const pressed = this.pressedKeys.get(event.code);
+          this.pressedKeys.delete(event.code);
+          if (!pressed) return;
+          this.options.onData(bytes);
+          const release = this.options.model.encodeKey({
+            ...pressed, action: KeyAction.RELEASE, utf8: undefined,
+          });
+          if (release.byteLength) this.options.onData(release);
+        }
+      });
       return;
     }
     if (isCopyShortcut(event, this.isMac) && this.options.onCopy()) {
@@ -405,6 +423,7 @@ export class GhosttyInputController {
   };
 
   private readonly handleBlur = (): void => {
+    this.clipboardScope++;
     this.pressedKeys.clear();
     this.composing = false;
     if (this.options.model.modes().focusReporting) {
@@ -647,7 +666,6 @@ function isCopyShortcut(event: KeyboardEvent, isMac: boolean): boolean {
   }
   return (
     event.ctrlKey &&
-    event.shiftKey &&
     !event.altKey &&
     !event.metaKey &&
     event.code === "KeyC"
@@ -662,7 +680,6 @@ function isPasteShortcut(event: KeyboardEvent, isMac: boolean): boolean {
   }
   return (
     event.ctrlKey &&
-    event.shiftKey &&
     !event.altKey &&
     !event.metaKey &&
     event.code === "KeyV"

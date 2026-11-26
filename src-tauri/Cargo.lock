@@ -4801,6 +4801,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "globset",
+ "grep-matcher",
  "grep-regex",
  "grep-searcher",
  "gtk",
@@ -4860,6 +4861,16 @@ version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "terax-mermaid-renderer"
+version = "0.9.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tao",
+ "wry",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 import "../styles/globals.css";
 
+import { DocumentLanguageBridge } from "@/lib/i18n/useDocumentLanguage";
 import { USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { ThemeProvider } from "@/modules/theme";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -15,6 +16,7 @@ ReactDOM.createRoot(
 ).render(
   <ThemeProvider>
     <SettingsApp />
+    <DocumentLanguageBridge />
   </ThemeProvider>,
 );
 

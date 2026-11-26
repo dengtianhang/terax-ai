@@ -309,6 +309,14 @@ export const native = {
       originalPath: originalPath ?? null,
       workspace: currentWorkspaceEnv(),
     }),
+  gitRestoreDiffChunk: (
+    repoRoot: string,
+    change: { path: string; expectedIndex: string; expectedWorktree: string; content: string },
+  ) => invoke<void>("git_restore_diff_chunk", {
+    repoRoot,
+    change,
+    workspace: currentWorkspaceEnv(),
+  }),
   gitStage: (repoRoot: string, paths: string[]) =>
     invoke<void>("git_stage", {
       repoRoot,

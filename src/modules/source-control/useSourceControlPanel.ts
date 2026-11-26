@@ -17,7 +17,9 @@ import {
   workingDiffKey,
 } from "@/modules/editor/lib/diffCache";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { currentWorkspaceScopeKey } from "@/modules/workspace";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CommitAction, shouldPushAfterCommit } from "./commitAction";
 import type { SourceControlSummary } from "./useSourceControl";
 
 type PanelState = "closed" | "loading" | "no-repo" | "ready" | "error";
@@ -27,6 +29,7 @@ type SelectionTransition = "none" | "moved-group" | "reset";
 const COMMIT_DIFF_CHAR_LIMIT = 60_000;
 const COMMIT_MESSAGE_MAX_OUTPUT_TOKENS = 1024;
 const RECONCILE_DEBOUNCE_MS = 180;
+const committingRepositories = new Set<string>();
 const CONVENTIONAL_PREFIX =
   /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([^)]+\))?: .+/;
 const COMMIT_MESSAGE_SYSTEM_PROMPT =
@@ -110,9 +113,75 @@ type SourceControlPanelState = {
   stageAllEntries: () => Promise<void>;
   unstageAllEntries: () => Promise<void>;
   generateCommitMessage: () => Promise<void>;
-  commit: () => Promise<void>;
+  commit: (action?: CommitAction) => Promise<void>;
   push: () => Promise<void>;
 };
+
+type SourceControlPanelActionCallbacks = {
+  reconcile: () => void;
+  refresh: () => Promise<void>;
+  fail: (error: unknown) => void;
+  finish: () => void;
+};
+
+export function createSourceControlPanelActionScope(isCurrent: () => boolean = () => true) {
+  let mounted = true;
+  let generation = 0;
+  let scopeGeneration = 0;
+  let scopeKey: string | null = null;
+  return {
+    isCurrent: () => mounted && isCurrent(),
+    setScope(next: string) {
+      if (scopeKey === next) return;
+      scopeKey = next;
+      scopeGeneration++;
+      generation++;
+    },
+    setMounted(value: boolean) {
+      mounted = value;
+      if (!value) generation++;
+    },
+    begin() {
+      const current = ++generation;
+      const ownerScope = scopeGeneration;
+      const ownerCurrent = isCurrent();
+      return () => mounted && current === generation && ownerScope === scopeGeneration && ownerCurrent && isCurrent();
+    },
+  };
+}
+
+export async function finishSourceControlPanelMutation(
+  operation: () => Promise<void>,
+  isCurrent: () => boolean,
+  callbacks: SourceControlPanelActionCallbacks,
+): Promise<void> {
+  try {
+    if (!isCurrent()) return;
+    await operation();
+    if (!isCurrent()) return;
+    callbacks.reconcile();
+  } catch (error) {
+    if (!isCurrent()) return;
+    callbacks.fail(error);
+    await callbacks.refresh().catch(() => {});
+  } finally {
+    if (isCurrent()) callbacks.finish();
+  }
+}
+
+export function sourceControlPanelSnapshot(
+  isOpen: boolean,
+  summary: SourceControlSummary,
+): Pick<SourceControlPanelState, "repo" | "status" | "panelState"> {
+  if (!isOpen) return { repo: null, status: null, panelState: "closed" };
+  const repo = summary.hasRepo ? summary.repo : null;
+  const status = repo && summary.status?.repoRoot === repo.repoRoot ? summary.status : null;
+  return {
+    repo,
+    status,
+    panelState: status ? "ready" : summary.localError ? "error" : summary.isLoading || repo ? "loading" : "no-repo",
+  };
+}
 
 function normalizeError(error: unknown): string {
   if (typeof error === "string") return error;
@@ -369,6 +438,7 @@ export function useSourceControlPanel(
         title?: string;
       }) => void)
     | null,
+  [commitMessage, setCommitMessage]: [string, (value: string) => void],
 ): SourceControlPanelState {
   const selectedModelId = useChatStore((state) => state.selectedModelId);
   const agentStatus = useChatStore((state) => state.agentMeta.status);
@@ -388,11 +458,8 @@ export function useSourceControlPanel(
   const openrouterModelId = usePreferencesStore(
     (state) => state.openrouterModelId,
   );
-  const [panelState, setPanelState] = useState<PanelState>("closed");
-  const [repo, setRepo] = useState<GitRepoInfo | null>(null);
-  const [status, setStatus] = useState<GitStatusSnapshot | null>(null);
+  const { repo, status, panelState } = sourceControlPanelSnapshot(isOpen, summary);
   const [selected, setSelected] = useState<DiffSelection | null>(null);
-  const [commitMessage, setCommitMessage] = useState("");
   const [localActionBusy, setLocalActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
@@ -405,6 +472,26 @@ export function useSourceControlPanel(
   >(null);
   const selectedRef = useRef<DiffSelection | null>(null);
   const reconcileTimerRef = useRef(0);
+  const summaryCurrentRef = useRef(summary.isCurrent);
+  summaryCurrentRef.current = summary.isCurrent;
+  const operationKey = `${summary.scopeKey ?? summary.contextPath ?? ""}\0${repo?.repoRoot ?? ""}\0${summary.actionsAllowed !== false}`;
+  const actionScope = useMemo(() => {
+    const scope = createSourceControlPanelActionScope(() => summaryCurrentRef.current?.() ?? true);
+    scope.setScope(operationKey);
+    return scope;
+  }, [operationKey]);
+
+  useLayoutEffect(() => {
+    actionScope.setMounted(true);
+    setLocalActionBusy(null);
+    setActionError(null);
+    setActionMessage(null);
+    setSelected(null);
+    selectedRef.current = null;
+    setSelectionTransition("none");
+    setPendingDiscard(null);
+    return () => actionScope.setMounted(false);
+  }, [actionScope]);
 
   useEffect(() => {
     selectedRef.current = selected;
@@ -465,7 +552,7 @@ export function useSourceControlPanel(
   }, [fileEntries]);
 
   const allClean = stagedEntries.length === 0 && unstagedEntries.length === 0;
-  const canPush = !!status?.upstream && status.behind === 0;
+  const canPush = summary.actionsAllowed !== false && !!status?.upstream && status.behind === 0;
   const selectedModel = resolveModel(selectedModelId);
   const selectedModelSupportsTemperature = modelSupportsTemperature(
     selectedModel.provider,
@@ -511,7 +598,7 @@ export function useSourceControlPanel(
     stagedEntries.length,
   ]);
   const canGenerateCommitMessage =
-    stagedEntries.length > 0 && !anyActionBusy && !aiBusy && !!repo;
+    summary.actionsAllowed !== false && stagedEntries.length > 0 && !anyActionBusy && !aiBusy && !!repo;
   const generateCommitMessageHint = aiUnavailableReason
     ? aiUnavailableReason
     : aiBusy
@@ -540,11 +627,11 @@ export function useSourceControlPanel(
     }
   }, []);
 
-  const scheduleReconcile = useCallback(() => {
+  const scheduleReconcile = useCallback((isCurrent: () => boolean) => {
     cancelReconcile();
     reconcileTimerRef.current = window.setTimeout(() => {
       reconcileTimerRef.current = 0;
-      void summary.refresh({ remote: "never" });
+      if (isCurrent()) void summary.refresh({ remote: "never" });
     }, RECONCILE_DEBOUNCE_MS);
   }, [cancelReconcile, summary]);
 
@@ -552,6 +639,7 @@ export function useSourceControlPanel(
 
   const openSelection = useCallback(
     (sel: DiffSelection, repoRoot: string, file: GitChangedFile | undefined) => {
+      if (summary.actionsAllowed === false || !actionScope.isCurrent()) return;
       onOpenDiff?.({
         path: sel.path,
         repoRoot,
@@ -559,12 +647,11 @@ export function useSourceControlPanel(
         originalPath: file?.originalPath ?? null,
       });
     },
-    [onOpenDiff],
+    [actionScope, onOpenDiff, summary.actionsAllowed],
   );
 
   const refresh = useCallback(async () => {
     if (!isOpen) {
-      setPanelState("closed");
       setSelectionTransition("none");
       return;
     }
@@ -574,40 +661,16 @@ export function useSourceControlPanel(
 
   useEffect(() => {
     if (!isOpen) {
-      setPanelState("closed");
       setSelectionTransition("none");
       return;
     }
-    if (summary.isLoading && !summary.hasRepo && !summary.status) {
-      setPanelState("loading");
-      return;
-    }
-    if (!summary.hasRepo) {
-      setRepo(null);
-      setStatus(null);
+    if (summary.isLoading && !summary.hasRepo && !summary.status) return;
+    if (!summary.hasRepo || (summary.localError && !summary.status)) {
       setSelected(null);
-      setPanelState("no-repo");
       setSelectionTransition("none");
       return;
     }
-    if (summary.localError && !summary.status) {
-      setRepo(summary.repo);
-      setStatus(null);
-      setSelected(null);
-      setPanelState("error");
-      setSelectionTransition("none");
-      return;
-    }
-    if (!summary.repo || !summary.status) {
-      if (summary.isLoading) {
-        setPanelState("loading");
-      }
-      return;
-    }
-
-    setRepo(summary.repo);
-    setStatus(summary.status);
-    setPanelState("ready");
+    if (!summary.repo || !summary.status) return;
 
     const current = selectedRef.current;
     const exists =
@@ -648,6 +711,7 @@ export function useSourceControlPanel(
 
   const selectEntry = useCallback(
     async (entry: SourceControlEntry) => {
+      if (summary.actionsAllowed === false || !actionScope.isCurrent()) return;
       if (!repo) return;
       const nextSelection: DiffSelection = { path: entry.path, mode: entry.mode };
       if (sameSelection(selected, nextSelection)) {
@@ -663,7 +727,7 @@ export function useSourceControlPanel(
       const file = status?.changedFiles.find((c) => c.path === entry.path);
       openSelection(nextSelection, repo.repoRoot, file);
     },
-    [openSelection, repo, selected, status],
+    [actionScope, openSelection, repo, selected, status, summary.actionsAllowed],
   );
 
   const runMutation = useCallback(
@@ -673,7 +737,13 @@ export function useSourceControlPanel(
       ipc: () => Promise<void>,
       affected: string[],
     ) => {
+      if (summary.actionsAllowed === false) {
+        setActionError(summary.disabledReason ?? "Git actions are unavailable");
+        return;
+      }
       if (!repo || summary.busyAction) return;
+      const isCurrent = actionScope.begin();
+      if (!isCurrent()) return;
       setLocalActionBusy(busyKey);
       setActionMessage(null);
       setActionError(null);
@@ -682,18 +752,17 @@ export function useSourceControlPanel(
         invalidateDiff(workingDiffKey(repo.repoRoot, path, "+"));
         invalidateDiff(workingDiffKey(repo.repoRoot, path, "-"));
       }
-      try {
-        await ipc();
-        scheduleReconcile();
-      } catch (error) {
-        setActionError(normalizeError(error));
-        cancelReconcile();
-        await summary.refresh({ remote: "never" }).catch(() => {});
-      } finally {
-        setLocalActionBusy(null);
-      }
+      await finishSourceControlPanelMutation(ipc, isCurrent, {
+        reconcile: () => scheduleReconcile(isCurrent),
+        refresh: () => summary.refresh({ remote: "never" }),
+        fail: (error) => {
+          setActionError(normalizeError(error));
+          cancelReconcile();
+        },
+        finish: () => setLocalActionBusy(null),
+      });
     },
-    [cancelReconcile, repo, scheduleReconcile, summary],
+    [actionScope, cancelReconcile, repo, scheduleReconcile, summary],
   );
 
   const stageEntry = useCallback(
@@ -726,16 +795,16 @@ export function useSourceControlPanel(
 
   const requestDiscardEntry = useCallback(
     (entry: SourceControlEntry) => {
-      if (!repo || summary.busyAction) return;
+      if (summary.actionsAllowed === false || !actionScope.isCurrent() || !repo || summary.busyAction) return;
       setPendingDiscard({ scope: "single", entry });
     },
-    [repo, summary.busyAction],
+    [actionScope, repo, summary.actionsAllowed, summary.busyAction],
   );
 
   const requestDiscardAll = useCallback(() => {
-    if (!repo || summary.busyAction || unstagedEntries.length === 0) return;
+    if (summary.actionsAllowed === false || !actionScope.isCurrent() || !repo || summary.busyAction || unstagedEntries.length === 0) return;
     setPendingDiscard({ scope: "all", entries: unstagedEntries });
-  }, [repo, summary.busyAction, unstagedEntries]);
+  }, [actionScope, repo, summary.actionsAllowed, summary.busyAction, unstagedEntries]);
 
   const cancelPendingDiscard = useCallback(() => {
     setPendingDiscard(null);
@@ -787,6 +856,7 @@ export function useSourceControlPanel(
 
   const selectFile = useCallback(
     async (entry: SourceControlFileEntry) => {
+      if (summary.actionsAllowed === false || !actionScope.isCurrent()) return;
       if (!repo) return;
       const mode: DiffMode = entry.unstaged ? "-" : "+";
       const nextSelection: DiffSelection = { path: entry.path, mode };
@@ -803,7 +873,7 @@ export function useSourceControlPanel(
       const file = status?.changedFiles.find((c) => c.path === entry.path);
       openSelection(nextSelection, repo.repoRoot, file);
     },
-    [openSelection, repo, selected, status],
+    [actionScope, openSelection, repo, selected, status, summary.actionsAllowed],
   );
 
   const toggleStageFile = useCallback(
@@ -836,7 +906,7 @@ export function useSourceControlPanel(
 
   const requestDiscardFile = useCallback(
     (entry: SourceControlFileEntry) => {
-      if (!repo || summary.busyAction) return;
+      if (summary.actionsAllowed === false || !actionScope.isCurrent() || !repo || summary.busyAction) return;
       setPendingDiscard({
         scope: "single",
         entry: {
@@ -852,10 +922,14 @@ export function useSourceControlPanel(
         },
       });
     },
-    [repo, summary.busyAction],
+    [actionScope, repo, summary.actionsAllowed, summary.busyAction],
   );
 
   const generateCommitMessage = useCallback(async () => {
+    if (summary.actionsAllowed === false) {
+      setActionError(summary.disabledReason ?? "Git actions are unavailable");
+      return;
+    }
     if (!repo || stagedEntries.length === 0) return;
     if (aiBusy) {
       setActionError("Wait for the current AI action to finish");
@@ -865,6 +939,8 @@ export function useSourceControlPanel(
       setActionError(aiUnavailableReason);
       return;
     }
+    const isCurrent = actionScope.begin();
+    if (!isCurrent()) return;
     setLocalActionBusy("generate-message");
     setActionMessage(null);
     setActionError(null);
@@ -875,6 +951,7 @@ export function useSourceControlPanel(
           import("ai"),
           native.gitDiff(repo.repoRoot, null, true),
         ]);
+      if (!isCurrent()) return;
       const { text: diffText, truncated } = truncateDiff(diff.diffText);
       const chatState = useChatStore.getState();
       const prefs = usePreferencesStore.getState();
@@ -893,6 +970,7 @@ export function useSourceControlPanel(
           openrouterModelId,
         },
       );
+      if (!isCurrent()) return;
       const result = await generateText({
         model,
         system: COMMIT_MESSAGE_SYSTEM_PROMPT,
@@ -900,6 +978,7 @@ export function useSourceControlPanel(
         maxOutputTokens: COMMIT_MESSAGE_MAX_OUTPUT_TOKENS,
         ...(selectedModelSupportsTemperature ? { temperature: 0.2 } : {}),
       });
+      if (!isCurrent()) return;
       let message = cleanCommitMessage(result.text);
       if (!isValidCommitMessage(message)) {
         const repair = await generateText({
@@ -909,6 +988,7 @@ export function useSourceControlPanel(
           maxOutputTokens: COMMIT_MESSAGE_MAX_OUTPUT_TOKENS,
           ...(selectedModelSupportsTemperature ? { temperature: 0 } : {}),
         });
+        if (!isCurrent()) return;
         message = cleanCommitMessage(repair.text);
       }
       if (!isValidCommitMessage(message)) {
@@ -916,14 +996,16 @@ export function useSourceControlPanel(
           "AI returned an invalid commit message. Try again or switch models.",
         );
       }
+      if (!isCurrent()) return;
       setCommitMessage(message);
       setActionMessage(null);
     } catch (error) {
-      setActionError(normalizeError(error));
+      if (isCurrent()) setActionError(normalizeError(error));
     } finally {
-      setLocalActionBusy(null);
+      if (isCurrent()) setLocalActionBusy(null);
     }
   }, [
+    actionScope,
     aiUnavailableReason,
     aiBusy,
     lmstudioModelId,
@@ -935,34 +1017,67 @@ export function useSourceControlPanel(
     repo,
     selectedModelId,
     selectedModelSupportsTemperature,
+    setCommitMessage,
     stagedEntries,
+    summary.actionsAllowed,
+    summary.disabledReason,
   ]);
 
-  const commit = useCallback(async () => {
-    if (!repo || summary.busyAction) return;
-    setLocalActionBusy("commit");
+  const commit = useCallback(async (action: CommitAction = "commit") => {
+    if (summary.actionsAllowed === false) {
+      setActionError(summary.disabledReason ?? "Git actions are unavailable");
+      return;
+    }
+    if (!repo || summary.busyAction || !commitMessage.trim() || !stagedEntries.length) return;
+    const workspaceKey = currentWorkspaceScopeKey();
+    const repositoryKey = JSON.stringify([workspaceKey, repo.repoRoot]);
+    if (committingRepositories.has(repositoryKey)) return;
+    const isCurrent = actionScope.begin();
+    if (!isCurrent()) return;
+    committingRepositories.add(repositoryKey);
+    setLocalActionBusy(action);
     setActionMessage(null);
     setActionError(null);
+    let committed: string | null = null;
     try {
       const result = await native.gitCommit(repo.repoRoot, commitMessage);
+      invalidateRepoDiffs(repo.repoRoot, workspaceKey);
+      if (!isCurrent()) return;
       setCommitMessage("");
-      setActionMessage(
-        `Committed ${result.commitSha.slice(0, 7)} ${result.summary}`,
-      );
-      invalidateRepoDiffs(repo.repoRoot);
+      committed = `Committed ${result.commitSha.slice(0, 7)} ${result.summary}`;
+      if (shouldPushAfterCommit(action, status?.upstream)) {
+        setActionMessage(committed);
+        const pushed = await summary.runRemoteAction("push");
+        if (!isCurrent()) return;
+        if (pushed.ok) {
+          setActionMessage(`${committed}. Pushed to ${status?.upstream}.`);
+          return;
+        }
+        setActionError(`${committed}. Push failed. ${pushed.error ?? "Check the upstream branch."}`);
+      } else {
+        setActionMessage(action === "commit-and-push" ? `${committed}. No upstream configured. Push skipped.` : committed);
+      }
       await summary.refresh({ remote: "never" });
     } catch (error) {
-      setActionError(normalizeError(error));
+      if (isCurrent()) setActionError(committed ? `${committed}. ${normalizeError(error)}` : normalizeError(error));
     } finally {
-      setLocalActionBusy(null);
+      committingRepositories.delete(repositoryKey);
+      if (isCurrent()) setLocalActionBusy(null);
     }
-  }, [commitMessage, repo, summary]);
+  }, [actionScope, commitMessage, repo, setCommitMessage, stagedEntries.length, status?.upstream, summary]);
 
   const push = useCallback(async () => {
-    if (!repo) return;
+    if (summary.actionsAllowed === false) {
+      setActionError(summary.disabledReason ?? "Git actions are unavailable");
+      return;
+    }
+    if (!repo || committingRepositories.has(JSON.stringify([currentWorkspaceScopeKey(), repo.repoRoot]))) return;
+    const isCurrent = actionScope.begin();
+    if (!isCurrent()) return;
     setActionMessage(null);
     setActionError(null);
     const result = await summary.runRemoteAction("push");
+    if (!isCurrent()) return;
     if (result.ok) {
       setActionMessage(
         status?.upstream ? `Pushed to ${status.upstream}` : "Push completed",
@@ -972,7 +1087,7 @@ export function useSourceControlPanel(
     if (result.error) {
       setActionError(result.error);
     }
-  }, [repo, status?.upstream, summary]);
+  }, [actionScope, repo, status?.upstream, summary]);
 
   const pendingDiscardView = useMemo<PendingDiscard | null>(() => {
     if (!pendingDiscard) return null;

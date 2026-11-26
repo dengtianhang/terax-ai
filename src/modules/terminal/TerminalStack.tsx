@@ -15,6 +15,7 @@ type Props = {
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
   onFocusLeaf: (tabId: number, leafId: number) => void;
+  onClosePane: (leafId: number) => void;
 };
 
 type Bundle = {
@@ -32,6 +33,7 @@ export function TerminalStack({
   onCwd,
   onExit,
   onFocusLeaf,
+  onClosePane,
 }: Props) {
   const terminals = useMemo(() => selectLiveTerminals(tabs), [tabs]);
 
@@ -107,6 +109,8 @@ export function TerminalStack({
               activeLeafId={t.activeLeafId}
               blocks={t.blocks ?? false}
               onFocusLeaf={(leafId) => onFocusLeaf(t.id, leafId)}
+              onClosePane={onClosePane}
+              canClosePane={leafIds(t.paneTree).length > 1}
               getBundle={getBundle}
             />
           </div>

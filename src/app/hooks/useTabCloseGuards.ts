@@ -12,6 +12,7 @@ import {
   type CloseTabsPlan,
   nextActiveInSpace,
   planCloseOtherTabs,
+  planCloseTabsToLeft,
   planCloseTabsToRight,
   type Tab,
 } from "@/modules/tabs";
@@ -108,9 +109,11 @@ export function useTabCloseGuards({
 
   const planCloseMany = useCallback(
     (kind: CloseManyKind, anchorId: number) =>
-      kind === "right"
-        ? planCloseTabsToRight(tabsRef.current, anchorId, activeIdRef.current)
-        : planCloseOtherTabs(tabsRef.current, anchorId, activeIdRef.current),
+      kind === "left"
+        ? planCloseTabsToLeft(tabsRef.current, anchorId, activeIdRef.current)
+        : kind === "right"
+          ? planCloseTabsToRight(tabsRef.current, anchorId, activeIdRef.current)
+          : planCloseOtherTabs(tabsRef.current, anchorId, activeIdRef.current),
     [],
   );
 
@@ -130,12 +133,24 @@ export function useTabCloseGuards({
       const hazards = await evaluateCloseMany(plan.closeIds);
       if (requestId !== closeManyRequestRef.current) return;
       if (hasCloseManyHazards(hazards)) {
-        setPendingCloseMany({ kind, anchorId, plan, ...hazards });
+        setPendingCloseMany({
+          kind,
+          anchorId,
+          plan,
+          ...hazards,
+        });
         return;
       }
       disposeTabs(anchorId, withCurrentActive(plan));
     },
     [disposeTabs, evaluateCloseMany, planCloseMany, withCurrentActive],
+  );
+
+  const handleCloseTabsToLeft = useCallback(
+    (anchorId: number) => {
+      void handleCloseMany("left", anchorId);
+    },
+    [handleCloseMany],
   );
 
   const handleCloseTabsToRight = useCallback(
@@ -228,6 +243,7 @@ export function useTabCloseGuards({
     pendingCloseMany,
     closeManyConfirming,
     handleClose,
+    handleCloseTabsToLeft,
     handleCloseTabsToRight,
     handleCloseOtherTabs,
     confirmClose,

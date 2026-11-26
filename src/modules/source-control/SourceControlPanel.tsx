@@ -36,6 +36,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { IS_MAC } from "@/lib/platform";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
 import { type GitBranchEntry, type GitRepositorySnapshot, native } from "@/modules/ai/lib/native";
 import {
@@ -48,6 +49,7 @@ import {
   COMPACT_ITEM,
 } from "@/modules/explorer/lib/menuItemClass";
 import { joinPath } from "@/modules/explorer/lib/useFileTree";
+import type { GitDiffTab } from "@/modules/tabs";
 import {
   AiContentGenerator02Icon,
   Alert02Icon,
@@ -70,6 +72,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -81,6 +84,8 @@ import {
   type SourceControlRepositoryTarget,
 } from "./repositoryTarget";
 import type { SourceControlSummary } from "./useSourceControl";
+import { commitActionFromKeyboard } from "./commitAction";
+import { gitChangeRows, gitChangesViewKey, useGitChangesLayout } from "./gitDiffFileNavigation";
 import {
   useSourceControlPanel,
   type CheckState,
@@ -88,14 +93,54 @@ import {
 } from "./useSourceControlPanel";
 import {
   nextExpandedRepository,
+  selectedRepositorySnapshot,
   shouldShowRepositoryDetail,
 } from "./repositoryOverview";
+import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import { useRepositorySourceControl } from "./useRepositorySourceControl";
+
+export function sourceControlPanelCapabilityKey(
+  summary: SourceControlSummary,
+  env: Parameters<typeof workspaceScopeKey>[0],
+): string {
+  return `${summary.scopeIdentity ?? workspaceScopeKey(env)}\0${summary.actionsAllowed !== false}`;
+}
+
+export function sourceControlReadOnlySnapshot(
+  summary: SourceControlSummary,
+  snapshot: GitRepositorySnapshot | undefined,
+): SourceControlSummary {
+  if (!snapshot) return summary;
+  return {
+    ...summary,
+    repo: snapshot.repo,
+    status: snapshot.status,
+    hasRepo: true,
+    changedCount: snapshot.status.changedFiles.length,
+    upstream: snapshot.status.upstream ?? snapshot.repo.upstream ?? null,
+    ahead: snapshot.status.ahead,
+    behind: snapshot.status.behind,
+    isLoading: false,
+  };
+}
+
+
+export function sourceControlFixedTargetPending(input: {
+  actionsAllowed?: boolean;
+  target: SourceControlRepositoryTarget;
+  loadedContextPath: string | null;
+  loadedRepoRoot: string | null;
+  isLoading: boolean;
+}): boolean {
+  return input.actionsAllowed !== false && input.target.mode === "fixed" && repositoryTargetIsPending(input);
+}
+
 
 type Props = {
   open: boolean;
   sourceControl: SourceControlSummary;
-  onOpenGitGraph?: () => void;
+  activeDiff?: Pick<GitDiffTab, "repoRoot" | "path">;
+  onOpenGitGraph?: (repoRoot?: string) => void;
   onOpenDiff: (input: {
     path: string;
     repoRoot: string;
@@ -116,12 +161,14 @@ const ROW_HEIGHTS = {
   banner: 32,
   header: 30,
   entry: 30,
+  directory: 26,
 } as const;
 
 type RowDescriptor =
   | { kind: "banner-diverged"; key: string }
   | { kind: "list-header"; key: string; count: number }
-  | { kind: "entry"; key: string; entry: SourceControlFileEntry };
+  | { kind: "entry"; key: string; entry: SourceControlFileEntry; depth: number }
+  | { kind: "directory"; key: string; path: string; name: string; depth: number };
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -176,6 +223,7 @@ function BranchDropdown({
   onFollowRepositoryContext,
   onNavigateToPath,
   onRefresh,
+  isCurrent,
 }: {
   repoRoot: string | null;
   repoLabel: string;
@@ -184,6 +232,7 @@ function BranchDropdown({
   onFollowRepositoryContext: () => void;
   onNavigateToPath?: (path: string) => void;
   onRefresh: () => void;
+  isCurrent?: () => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranchEntry[]>([]);
@@ -195,7 +244,7 @@ function BranchDropdown({
 
   const loadBranches = useCallback(async () => {
     const id = ++requestRef.current;
-    if (!repoRoot) {
+    if (!repoRoot || isCurrent?.() === false) {
       setBranches([]);
       setError(null);
       setLoading(false);
@@ -216,7 +265,7 @@ function BranchDropdown({
         setLoading(false);
       }
     }
-  }, [repoRoot]);
+  }, [isCurrent, repoRoot]);
 
   useEffect(() => {
     if (open) {
@@ -226,7 +275,7 @@ function BranchDropdown({
 
   const handleCheckout = useCallback(
     async (branch: string) => {
-      if (!repoRoot || checkoutInFlight.current) return;
+      if (!repoRoot || isCurrent?.() === false || checkoutInFlight.current) return;
       checkoutInFlight.current = true;
       setCheckingOut(true);
       try {
@@ -241,7 +290,7 @@ function BranchDropdown({
         setCheckingOut(false);
       }
     },
-    [repoRoot, onRefresh],
+    [isCurrent, repoRoot, onRefresh],
   );
 
   const localBranches = useMemo(
@@ -258,7 +307,7 @@ function BranchDropdown({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          disabled={checkingOut}
+          disabled={checkingOut || !repoRoot}
           title={displayRepoRoot ?? repoLabel}
           className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
         >
@@ -455,35 +504,97 @@ function RepositoryOverview({
   );
 }
 
-export const SourceControlPanel = memo(function SourceControlPanel({
+export const SourceControlPanel = memo(function SourceControlPanel(props: Props) {
+  const { sourceControl, repositoryTarget } = props;
+  const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
+  const stableScopeKey = sourceControl.scopeIdentity ?? workspaceScopeKey(workspaceEnv);
+  const [selectedRepoRoot, setSelectedRepoRoot] = useState<string | null>(null);
+  const [selectionScope, setSelectionScope] = useState(stableScopeKey);
+  const [draftOwner, setDraftOwner] = useState({ key: stableScopeKey, value: "" });
+  const stableScopeKeyRef = useRef(stableScopeKey);
+  stableScopeKeyRef.current = stableScopeKey;
+  const selectedRootForScope = selectionScope === stableScopeKey ? selectedRepoRoot : null;
+  const draftValue = draftOwner.key === stableScopeKey ? draftOwner.value : "";
+  const setDraftValue = useCallback((value: string) => {
+    setDraftOwner((current) => stableScopeKeyRef.current === stableScopeKey
+      ? { key: stableScopeKey, value }
+      : current);
+  }, [stableScopeKey]);
+  useLayoutEffect(() => {
+    if (selectionScope === stableScopeKey) return;
+    setSelectionScope(stableScopeKey);
+    setSelectedRepoRoot(null);
+  }, [selectionScope, stableScopeKey]);
+  useLayoutEffect(() => {
+    setDraftOwner((current) => current.key === stableScopeKey
+      ? current
+      : { key: stableScopeKey, value: "" });
+  }, [stableScopeKey]);
+  const repositorySnapshots = sourceControl.repositories;
+  const selectedSnapshot = selectedRepositorySnapshot(
+    repositorySnapshots,
+    repositoryTarget.mode === "fixed" ? repositoryTarget.repoRoot : selectedRootForScope,
+    repositoryTarget.mode === "fixed" ? null : (sourceControl.repo?.repoRoot ?? null),
+    repositoryTarget.mode !== "fixed" && (sourceControl.allowRepositoryFallback !== false || sourceControl.actionsAllowed === false),
+  );
+  const effectiveSelectedRoot = selectedSnapshot?.repo.repoRoot ?? null;
+  const repositorySourceControl = useRepositorySourceControl(
+    effectiveSelectedRoot ?? "",
+    selectedSnapshot,
+    repositorySnapshots,
+    sourceControl,
+  );
+  const fixedTargetPending = !selectedSnapshot && sourceControlFixedTargetPending({
+    actionsAllowed: sourceControl.actionsAllowed,
+    target: repositoryTarget,
+    loadedContextPath: sourceControl.contextPath,
+    loadedRepoRoot: sourceControl.repo?.repoRoot ?? null,
+    isLoading: sourceControl.isLoading,
+  });
+  const panelSourceControl = fixedTargetPending
+    ? { ...sourceControl, repo: null, status: null, hasRepo: false, actionsAllowed: false, isLoading: true }
+    : selectedSnapshot && sourceControl.actionsAllowed !== false
+      ? repositorySourceControl
+      : sourceControlReadOnlySnapshot(sourceControl, selectedSnapshot);
+  // 操作 hook 也有局部状态，新目标不能复用旧实例。
+  return <SourceControlPanelContent
+    key={`${stableScopeKey}\0${panelSourceControl.repo?.repoRoot ?? ""}`}
+    {...props}
+    panelSourceControl={panelSourceControl}
+    commitDraft={[draftValue, setDraftValue]}
+    selectedSnapshot={selectedSnapshot}
+    onSelectRepository={(repoRoot) => {
+      setSelectionScope(stableScopeKey);
+      setSelectedRepoRoot(repoRoot);
+    }}
+  />;
+});
+
+const SourceControlPanelContent = memo(function SourceControlPanelContent({
   open,
   sourceControl,
+  activeDiff,
   onOpenGitGraph,
   onOpenDiff,
   onOpenFile,
   onNavigateToPath,
   repositoryTarget,
   onFollowRepositoryContext,
-}: Props) {
-  const [selectedRepoRoot, setSelectedRepoRoot] = useState<string | null>(null);
+  panelSourceControl,
+  commitDraft,
+  selectedSnapshot,
+  onSelectRepository,
+}: Props & {
+  panelSourceControl: SourceControlSummary;
+  commitDraft: [string, (value: string) => void];
+  selectedSnapshot: GitRepositorySnapshot | undefined;
+  onSelectRepository: (repoRoot: string) => void;
+}) {
+  const { t } = useI18n();
   const repositorySnapshots = sourceControl.repositories;
-  const effectiveSelectedRoot =
-    repositorySnapshots.length > 1
-      ? selectedRepoRoot ?? sourceControl.repo?.repoRoot ?? repositorySnapshots[0]?.repo.repoRoot ?? null
-      : null;
-  const selectedSnapshot = repositorySnapshots.find(
-    ({ repo }) => repo.repoRoot === effectiveSelectedRoot,
-  );
-  const repositorySourceControl = useRepositorySourceControl(
-    effectiveSelectedRoot ?? "",
-    selectedSnapshot,
-    repositorySnapshots,
-  );
-  const panelSourceControl =
-    repositorySnapshots.length > 1 && selectedSnapshot
-      ? repositorySourceControl
-      : sourceControl;
-  const scm = useSourceControlPanel(open, panelSourceControl, onOpenDiff);
+  const effectiveSelectedRoot = selectedSnapshot?.repo.repoRoot ?? null;
+  const scm = useSourceControlPanel(open, panelSourceControl, onOpenDiff, commitDraft);
+  const actionsAllowed = panelSourceControl.actionsAllowed !== false;
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -498,11 +609,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     };
   }, []);
 
-  const fixedTargetPending = repositoryTargetIsPending({
+  const fixedTargetPending = !selectedSnapshot && sourceControlFixedTargetPending({
+    actionsAllowed: sourceControl.actionsAllowed,
     target: repositoryTarget,
-    loadedContextPath: panelSourceControl.contextPath,
-    loadedRepoRoot: panelSourceControl.repo?.repoRoot ?? null,
-    isLoading: panelSourceControl.isLoading,
+    loadedContextPath: sourceControl.contextPath,
+    loadedRepoRoot: sourceControl.repo?.repoRoot ?? null,
+    isLoading: sourceControl.isLoading,
   });
   const panelState = fixedTargetPending ? "loading" : scm.panelState;
   const isRefreshing = panelState === "loading";
@@ -513,8 +625,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [fixedTargetPending, scm.status]);
 
   const commitShortcut = IS_MAC ? "⌘↩" : "Ctrl+Enter";
+  const commitAndPushShortcut = IS_MAC ? "⇧⌘↩" : "Ctrl+Shift+Enter";
   const generateShortcut = IS_MAC ? "⌘G" : "Ctrl+G";
   const canCommit =
+    actionsAllowed &&
     scm.stagedEntries.length > 0 &&
     scm.commitMessage.trim().length > 0 &&
     !fixedTargetPending &&
@@ -537,12 +651,23 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       : pushHint;
   const stagedCount = scm.stagedEntries.length;
   const changedCount = scm.fileEntries.length;
+  const changesView = useGitChangesLayout((state) => state.layout);
+  const changeViewKey = gitChangesViewKey(panelSourceControl.scopeIdentity, scm.repo?.repoRoot ?? null);
+  const collapsedDirectories = useGitChangesLayout((state) => state.collapsed.get(changeViewKey));
+  const setChangesView = useGitChangesLayout((state) => state.setLayout);
+  const setCollapsed = useGitChangesLayout((state) => state.setCollapsed);
+  const toggleDirectory = (path: string) => {
+    const next = new Set(collapsedDirectories);
+    if (!next.delete(path)) next.add(path);
+    setCollapsed(changeViewKey, next);
+  };
   const pushStatusLabel = upstreamBadgeLabel(scm.status?.upstream);
   const hasUpstream = !!scm.status?.upstream;
   const isDiverged =
     !!scm.status && scm.status.ahead > 0 && scm.status.behind > 0;
 
   const canPull =
+    actionsAllowed &&
     hasUpstream &&
     !!scm.status &&
     scm.status.behind > 0 &&
@@ -551,6 +676,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     !scm.actionBusy &&
     !panelSourceControl.busyAction;
   const canFetch =
+    actionsAllowed &&
     hasUpstream &&
     !fixedTargetPending &&
     !scm.actionBusy &&
@@ -561,19 +687,18 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       return { tone: "error", message: scm.actionError } as const;
     if (scm.remoteError)
       return { tone: "error", message: scm.remoteError } as const;
+    if (sourceControl.localError)
+      return { tone: "error", message: sourceControl.localError } as const;
     if (scm.actionMessage)
       return { tone: "success", message: scm.actionMessage } as const;
     return null;
-  }, [scm.actionError, scm.actionMessage, scm.remoteError]);
+  }, [scm.actionError, scm.actionMessage, scm.remoteError, sourceControl.localError]);
 
   const handleCommitShortcut = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (
-      event.key === "Enter" &&
-      (event.metaKey || event.ctrlKey) &&
-      canCommit
-    ) {
+    const action = commitActionFromKeyboard(event, canCommit && !event.nativeEvent.isComposing);
+    if (action) {
       event.preventDefault();
-      void scm.commit();
+      void scm.commit(action);
       return;
     }
     if (
@@ -618,12 +743,14 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         key: "list-header",
         count: changedCount,
       });
-      for (const entry of scm.fileEntries) {
-        result.push({ kind: "entry", key: entry.key, entry });
+      for (const row of gitChangeRows(scm.fileEntries, changesView, collapsedDirectories)) {
+        result.push(row.kind === "directory"
+          ? { ...row, key: `dir:${row.path}` }
+          : { kind: "entry", key: row.file.key, entry: row.file, depth: row.depth });
       }
     }
     return result;
-  }, [changedCount, isDiverged, scm.fileEntries]);
+  }, [changedCount, isDiverged, scm.fileEntries, changesView, collapsedDirectories]);
 
   const rowKeyToIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -657,6 +784,8 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           return ROW_HEIGHTS.header;
         case "entry":
           return ROW_HEIGHTS.entry;
+        case "directory":
+          return ROW_HEIGHTS.directory;
       }
     },
     [rows],
@@ -770,7 +899,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           <div className="flex min-w-0 items-center gap-1.5">
             <BranchDropdown
               repoRoot={
-                fixedTargetPending ? null : (scm.repo?.repoRoot ?? null)
+                !actionsAllowed || fixedTargetPending ? null : (scm.repo?.repoRoot ?? null)
               }
               repoLabel={repoLabel}
               displayRepoRoot={
@@ -782,6 +911,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               onFollowRepositoryContext={onFollowRepositoryContext}
               onNavigateToPath={onNavigateToPath}
               onRefresh={handleRefresh}
+              isCurrent={panelSourceControl.isCurrent}
             />
             {scm.status && (scm.status.ahead > 0 || scm.status.behind > 0) ? (
               <div className="flex shrink-0 items-center gap-0.5 text-[10px] font-semibold tabular-nums leading-none text-muted-foreground">
@@ -879,13 +1009,24 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         <RepositoryOverview
           repositories={repositorySnapshots}
           selectedRoot={effectiveSelectedRoot}
-          onSelect={setSelectedRepoRoot}
+          onSelect={onSelectRepository}
         />
+
+        {!actionsAllowed && panelSourceControl.disabledReason && scm.repo ? (
+          <div role="status" className="border-b border-border/50 px-3 py-2 text-[11px] text-muted-foreground">
+            {panelSourceControl.disabledReason}
+          </div>
+        ) : null}
 
         {onOpenGitGraph ? (
           <button
             type="button"
-            onClick={() => onOpenGitGraph()}
+            disabled={!actionsAllowed || !panelSourceControl.repo}
+            onClick={() => {
+              if (!actionsAllowed || panelSourceControl.isCurrent?.() === false) return;
+              const root = panelSourceControl.repo?.repoRoot;
+              if (root) onOpenGitGraph(root);
+            }}
             className="group flex shrink-0 cursor-pointer items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground"
           >
             <HugeiconsIcon
@@ -910,8 +1051,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
         {panelState === "no-repo" ? (
           <PanelCenter
-            title="No repository"
-            body="The active workspace is not inside a Git repository."
+            title={sourceControl.actionsAllowed === false ? "Git actions unavailable" : "No repository"}
+            body={sourceControl.actionsAllowed === false
+              ? (sourceControl.disabledReason ?? "Git actions are unavailable in this context.")
+              : "The active workspace is not inside a Git repository."}
           />
         ) : null}
 
@@ -1017,12 +1160,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                 </span>
               </div>
 
-              <div className="grid w-full grid-cols-2 gap-1.5">
+              <div className="flex w-full flex-wrap gap-1">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       size="xs"
-                      className="h-7 cursor-pointer text-[11.5px] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11.5px] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
                       disabled={!canCommit}
                       onClick={() => void scm.commit()}
                     >
@@ -1044,7 +1187,24 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     <Button
                       size="xs"
                       variant="secondary"
-                      className="h-7 cursor-pointer text-[11.5px] font-medium disabled:cursor-not-allowed"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11px] font-medium disabled:cursor-not-allowed"
+                      disabled={!canCommit}
+                      onClick={() => void scm.commit("commit-and-push")}
+                      aria-label={t("git.commitAndPush")}
+                    >
+                      {t("git.commitAndPush")}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className={SOURCE_CONTROL_TOOLTIP_CLASS}>
+                    {commitDisabledReason ?? `${t("git.commitAndPush")} (${commitAndPushShortcut})`}
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11.5px] font-medium disabled:cursor-not-allowed"
                       disabled={
                         !scm.canPush || fixedTargetPending || !!scm.actionBusy
                       }
@@ -1068,7 +1228,22 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               <CommitFeedback feedback={footerFeedback} />
             </div>
 
-            {scm.allClean ? (
+            {scm.status?.truncated && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("git.statusTruncated")}</p>}
+            {changedCount > 0 && (
+              <div className="flex shrink-0 flex-wrap gap-1 px-2 py-1">
+                <Button size="xs" variant={changesView === "tree" ? "secondary" : "ghost"} aria-pressed={changesView === "tree"}
+                  onClick={() => setChangesView("tree")}>{t("git.treeView")}</Button>
+                <Button size="xs" variant={changesView === "list" ? "secondary" : "ghost"} aria-pressed={changesView === "list"}
+                  onClick={() => setChangesView("list")}>{t("git.listView")}</Button>
+                {changesView === "tree" && scm.fileEntries.some((file) => file.path.replace(/\/$/, "").includes("/")) && <>
+                  <Button size="xs" variant="ghost" onClick={() => setCollapsed(changeViewKey, new Set())}>{t("git.expandAll")}</Button>
+                  <Button size="xs" variant="ghost" onClick={() => setCollapsed(changeViewKey, new Set(
+                    gitChangeRows(scm.fileEntries, "tree").flatMap((row) => row.kind === "directory" ? [row.path] : []),
+                  ))}>{t("git.collapseAll")}</Button>
+                </>}
+              </div>
+            )}
+            {scm.allClean && !scm.status?.truncated ? (
               <CleanTreeHint repoLabel={repoLabel} />
             ) : (
               <div
@@ -1108,11 +1283,21 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                             transform: `translateY(${virtualRow.start}px)`,
                           }}
                         >
+                          {row.kind === "directory" ? (
+                            <button type="button" title={row.path} aria-expanded={!collapsedDirectories?.has(row.path)}
+                              className="flex h-full w-full items-center gap-1.5 text-left text-xs hover:bg-accent focus-visible:outline-ring"
+                              style={{ paddingInlineStart: 8 + Math.min(row.depth, 8) * 10 }}
+                              onClick={() => toggleDirectory(row.path)}>
+                              <HugeiconsIcon icon={collapsedDirectories?.has(row.path) ? ArrowRight01Icon : ArrowDown01Icon} size={12} aria-hidden />
+                              <span className="truncate">{row.name}</span>
+                            </button>
+                          ) : <div style={row.kind === "entry" && row.depth ? { paddingInlineStart: Math.min(row.depth, 8) * 10 } : undefined}>
                           <RowRenderer
                             row={row}
                             focused={focusedRowKey === row.key}
-                            selectedPath={scm.selected?.path ?? null}
+                            selectedPath={activeDiff?.repoRoot === scm.repo?.repoRoot ? activeDiff?.path ?? null : scm.selected?.path ?? null}
                             actionBusy={scm.actionBusy}
+                            readOnly={!actionsAllowed}
                             headerCheckState={scm.headerCheckState}
                             repoRoot={scm.repo?.repoRoot ?? null}
                             onFocusRow={setFocusedRowKey}
@@ -1122,6 +1307,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                             onDiscardFile={scm.requestDiscardFile}
                             onOpenFile={onOpenFile}
                           />
+                          </div>}
                         </div>
                       );
                     })}
@@ -1207,10 +1393,11 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
 }
 
 type RowRendererProps = {
-  row: RowDescriptor;
+  row: Exclude<RowDescriptor, { kind: "directory" }>;
   focused: boolean;
   selectedPath: string | null;
   actionBusy: string | null;
+  readOnly: boolean;
   headerCheckState: CheckState;
   repoRoot: string | null;
   onFocusRow: (key: string | null) => void;
@@ -1255,6 +1442,7 @@ function DivergedBanner() {
 function ListHeader({
   row,
   actionBusy,
+  readOnly,
   headerCheckState,
   onToggleAll,
 }: RowRendererProps & {
@@ -1273,7 +1461,7 @@ function ListHeader({
         <Checkbox
           aria-label="Stage all changes"
           checked={checkboxValue(headerCheckState)}
-          disabled={actionBusy !== null}
+          disabled={readOnly || actionBusy !== null}
           onCheckedChange={() => void onToggleAll()}
           className="size-3.5"
         />
@@ -1287,6 +1475,7 @@ const EntryRow = memo(function EntryRow({
   focused,
   selectedPath,
   actionBusy,
+  readOnly,
   repoRoot,
   onFocusRow,
   onSelectFile,
@@ -1296,6 +1485,7 @@ const EntryRow = memo(function EntryRow({
 }: RowRendererProps & {
   row: Extract<RowDescriptor, { kind: "entry" }>;
 }) {
+  const { t } = useI18n();
   const entry = row.entry;
   const isSelected = selectedPath === entry.path;
   const fileName = basename(entry.path);
@@ -1305,13 +1495,13 @@ const EntryRow = memo(function EntryRow({
     actionBusy === `stage:${entry.path}` ||
     actionBusy === `unstage:${entry.path}`;
   const isDiscardBusy = actionBusy === `discard:${entry.path}`;
-  const disabled = actionBusy !== null;
+  const disabled = readOnly || actionBusy !== null;
 
   const absolutePath = repoRoot
     ? joinPath(repoRoot.replace(/\\/g, "/"), entry.path.replace(/\\/g, "/"))
     : null;
   const isDeleted = entry.statusCode === "D";
-  const revealLabel = IS_MAC ? "Reveal in Finder" : "Reveal in File Manager";
+  const revealLabel = t(IS_MAC ? "menu.reveal" : "menu.openInExplorer");
 
   return (
     <ContextMenu>
@@ -1344,6 +1534,7 @@ const EntryRow = memo(function EntryRow({
           />
           <button
             type="button"
+            disabled={readOnly}
             onClick={() => {
               onFocusRow(row.key);
               void onSelectFile(entry);
@@ -1412,19 +1603,20 @@ const EntryRow = memo(function EntryRow({
         {/* Open actions */}
         <ContextMenuItem
           className={COMPACT_ITEM}
+          disabled={readOnly}
           onSelect={() => {
             onFocusRow(row.key);
             void onSelectFile(entry);
           }}
         >
-          Open Diff
+          {t("menu.openDiff")}
         </ContextMenuItem>
         {!isDeleted && onOpenFile && absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => onOpenFile(absolutePath)}
           >
-            Open File
+            {t("menu.openFile")}
           </ContextMenuItem>
         ) : null}
 
@@ -1436,7 +1628,7 @@ const EntryRow = memo(function EntryRow({
           disabled={disabled}
           onSelect={() => void onToggleStageFile(entry)}
         >
-          {entry.checkState === "checked" ? "Unstage" : "Stage"}
+          {t(entry.checkState === "checked" ? "menu.unstage" : "menu.stage")}
         </ContextMenuItem>
         {entry.unstaged ? (
           <ContextMenuItem
@@ -1445,7 +1637,7 @@ const EntryRow = memo(function EntryRow({
             disabled={disabled}
             onSelect={() => onDiscardFile(entry)}
           >
-            Discard Changes
+            {t("menu.discard")}
           </ContextMenuItem>
         ) : null}
 
@@ -1456,14 +1648,14 @@ const EntryRow = memo(function EntryRow({
           className={COMPACT_ITEM}
           onSelect={() => void copyToClipboard(entry.path.replace(/\\/g, "/"))}
         >
-          Copy Relative Path
+          {t("menu.copyRelative")}
         </ContextMenuItem>
         {absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => void copyToClipboard(absolutePath)}
           >
-            Copy Absolute Path
+            {t("menu.copyAbsolute")}
           </ContextMenuItem>
         ) : null}
 

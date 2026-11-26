@@ -135,6 +135,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const scopeKey = `${workspaceKey}\u0000${rootPath ?? ""}`;
   const scopeKeyRef = useRef(scopeKey);
   const scopeGenerationRef = useRef(0);
+  const directoryReadsRef = useRef(new Map<string, symbol>());
   const conflictPromptsRef = useRef<Map<string | number, () => void>>(
     new Map(),
   );
@@ -193,14 +194,19 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     async (path: string) => {
       if (scopeKeyRef.current !== scopeKey) return false;
       const generation = scopeGenerationRef.current;
-      const isCurrent = () => generation === scopeGenerationRef.current;
+      const showHidden = showHiddenRef.current;
+      const request = Symbol();
+      directoryReadsRef.current.set(path, request);
+      const isCurrent = () =>
+        generation === scopeGenerationRef.current && showHidden === showHiddenRef.current &&
+        directoryReadsRef.current.get(path) === request;
       if (nodesRef.current[path]?.status !== "loaded") {
         setNodes((s) => ({ ...s, [path]: { status: "loading" } }));
       }
       try {
         const entries = await invoke<DirEntry[]>("fs_read_dir", {
           path,
-          showHidden: showHiddenRef.current,
+          showHidden,
           gitDecorations: gitDecorationsRef.current,
           workspace,
         });
@@ -260,6 +266,10 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           [path]: { status: "error", message: String(e) },
         }));
         return false;
+      } finally {
+        if (directoryReadsRef.current.get(path) === request) {
+          directoryReadsRef.current.delete(path);
+        }
       }
     },
     [scopeKey, workspace, watches],
@@ -348,9 +358,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     };
   }, [active, fetchChildren]);
 
-  // Re-list loaded directories when the visibility or git-decoration prefs
-  // change. Keyed on the prefs only: a root change already loads its own
-  // tree, and re-reading the *previous* root's directories would be wasted IPC.
+  // Refresh visible and in-flight listings when the visibility or
+  // git-decoration prefs change. A root change already loads its own tree.
   // While hidden the change is just remembered; the show edge reloads.
   useEffect(() => {
     if (!rootPathRef.current) return;
@@ -359,7 +368,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       return;
     }
     for (const [path, state] of Object.entries(nodesRef.current)) {
-      if (state.status === "loaded") void fetchChildren(path);
+      if (state.status === "loaded" || state.status === "loading") {
+        void fetchChildren(path);
+      }
     }
   }, [showHidden, gitDecorations, fetchChildren]);
 

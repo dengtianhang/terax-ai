@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use terax_lib::modules::fs::to_canon;
 use terax_lib::modules::git::errors::GitError;
 use terax_lib::modules::git::operations;
-use terax_lib::modules::git::types::DiscardEntry;
+use terax_lib::modules::git::types::{DiscardEntry, GitRestoreDiffChunk};
 use terax_lib::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
 fn skip_if_no_git() -> bool {
@@ -14,6 +14,65 @@ fn skip_if_no_git() -> bool {
         return true;
     }
     false
+}
+
+#[test]
+fn restore_diff_chunk_preserves_index_and_rejects_stale_snapshots() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.run_git(&["config", "core.autocrlf", "false"]);
+    let file = "chunk.txt";
+    fx.write_file(file, "head\nkeep\nlast\n");
+    fx.run_git(&["add", file]);
+    fx.run_git(&["commit", "-qm", "seed"]);
+    fx.write_file(file, "staged\nkeep\nlast\n");
+    fx.run_git(&["add", file]);
+    let previous = "modified\nkeep\nother change\n";
+    let restored = "staged\nkeep\nother change\n";
+    fx.write_file(file, previous);
+
+    let request = GitRestoreDiffChunk {
+        path: file.into(),
+        expected_index: "staged\nkeep\nlast\n".into(),
+        expected_worktree: previous.into(),
+        content: restored.into(),
+    };
+    let apply = || operations::restore_diff_chunk(&fx.registry, &fx.repo_str(), &request, &fx.workspace);
+    apply().unwrap();
+    assert_eq!(std::fs::read_to_string(fx.repo_path.join(file)).unwrap(), restored);
+    let diff = operations::diff_content(&fx.registry, &fx.repo_str(), file, false, None, &fx.workspace).unwrap();
+    assert_eq!(diff.original_content, request.expected_index);
+    assert!(apply().is_err());
+    assert_eq!(std::fs::read_to_string(fx.repo_path.join(file)).unwrap(), restored);
+
+    fx.run_git(&["add", file]);
+    fx.write_file(file, previous);
+    assert!(apply().is_err());
+    assert_eq!(std::fs::read_to_string(fx.repo_path.join(file)).unwrap(), previous);
+}
+
+#[test]
+fn restore_diff_chunk_rejects_a_lossily_decoded_index_blob() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    let file = "legacy.txt";
+    let path = fx.repo_path.join(file);
+    std::fs::write(&path, b"\xff\n").unwrap();
+    fx.run_git(&["add", file]);
+    fx.write_file(file, "valid UTF-8\n");
+    let change = GitRestoreDiffChunk {
+        path: file.into(),
+        expected_index: "\u{fffd}\n".into(),
+        expected_worktree: "valid UTF-8\n".into(),
+        content: "\u{fffd}\n".into(),
+    };
+    let result = operations::restore_diff_chunk(&fx.registry, &fx.repo_str(), &change, &fx.workspace);
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"valid UTF-8\n");
 }
 
 #[test]
@@ -565,6 +624,89 @@ fn commit_file_diff_returns_original_and_modified_text() {
     assert_eq!(diff.original_content, "v1\n");
     assert_eq!(diff.modified_content, "v2\n");
     assert!(!diff.is_binary);
+}
+
+#[test]
+fn fetch_pull_and_push_only_update_the_selected_repository() {
+    if skip_if_no_git() {
+        return;
+    }
+    let selected = GitRepoFixture::new();
+    let sibling = GitRepoFixture::new();
+    let peer = GitRepoFixture::new();
+    let remote = TempDir::new().unwrap();
+    let remote_path = to_canon(remote.path());
+    let selected_root = selected.repo_str();
+    let sibling_root = sibling.repo_str();
+    let registry = &selected.registry;
+    let workspace = &selected.workspace;
+    registry.authorize(&sibling.repo_path).unwrap();
+
+    selected.write_file("base.txt", "base\n");
+    selected.run_git(&["add", "base.txt"]);
+    selected.run_git(&["commit", "-qm", "base"]);
+    selected.run_git(&["init", "--bare", "-q", &remote_path]);
+    selected.run_git(&["remote", "add", "origin", &remote_path]);
+    selected.run_git(&["push", "-u", "origin", "main"]);
+
+    sibling.write_file("sibling.txt", "sibling\n");
+    sibling.run_git(&["add", "sibling.txt"]);
+    sibling.run_git(&["commit", "-qm", "sibling"]);
+    let sibling_head = operations::log(registry, &sibling_root, 1, None, workspace).unwrap();
+
+    peer.run_git(&["remote", "add", "origin", &remote_path]);
+    peer.run_git(&["pull", "--ff-only", "origin", "main"]);
+    peer.write_file("incoming.txt", "from peer\n");
+    peer.run_git(&["add", "incoming.txt"]);
+    peer.run_git(&["commit", "-qm", "incoming"]);
+    peer.run_git(&["push", "origin", "main"]);
+
+    operations::fetch(registry, &selected_root, workspace).expect("fetch from the local remote");
+    let fetched = operations::status(registry, &selected_root, workspace).unwrap();
+    assert_eq!(fetched.behind, 1);
+    let incoming_file = selected.repo_path.join("incoming.txt");
+    assert!(!incoming_file.exists());
+
+    operations::pull_ff_only(registry, &selected_root, workspace).expect("fast-forward pull");
+    assert_eq!(
+        std::fs::read_to_string(incoming_file).unwrap(),
+        "from peer\n"
+    );
+    assert_eq!(
+        operations::status(registry, &selected_root, workspace)
+            .unwrap()
+            .behind,
+        0
+    );
+
+    selected.write_file("outgoing.txt", "from selected\n");
+    operations::stage(
+        registry,
+        &selected_root,
+        &["outgoing.txt".into()],
+        workspace,
+    )
+    .unwrap();
+    let commit = operations::commit(registry, &selected_root, "outgoing", workspace).unwrap();
+    let pushed =
+        operations::push(registry, &selected_root, workspace).expect("push to local remote");
+    assert!(pushed.pushed);
+    peer.run_git(&["pull", "--ff-only", "origin", "main"]);
+    assert_eq!(
+        std::fs::read_to_string(peer.repo_path.join("outgoing.txt")).unwrap(),
+        "from selected\n"
+    );
+    let history = operations::log(registry, &selected_root, 10, None, workspace).unwrap();
+    let subjects: Vec<_> = history.iter().map(|entry| entry.subject.as_str()).collect();
+    assert_eq!(subjects, ["outgoing", "incoming", "base"]);
+    assert_eq!(history[0].sha, commit.commit_sha);
+
+    let sibling_history = operations::log(registry, &sibling_root, 10, None, workspace).unwrap();
+    assert_eq!(sibling_history.len(), 1);
+    assert_eq!(sibling_history[0].sha, sibling_head[0].sha);
+    let sibling_status = operations::status(registry, &sibling_root, workspace).unwrap();
+    assert!(sibling_status.changed_files.is_empty());
+    assert!(sibling_status.upstream.is_none());
 }
 
 #[test]

@@ -2,9 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { setLastWslDistro } from "@/modules/settings/store";
 
-export type WorkspaceEnv =
-  | { kind: "local" }
-  | { kind: "wsl"; distro: string };
+export type WorkspaceEnv = { kind: "local" } | { kind: "wsl"; distro: string };
 
 export type WslDistro = {
   name: string;
@@ -57,6 +55,31 @@ export function parseWorkspaceScopeKey(key: string): WorkspaceEnv {
   return key.startsWith("wsl:")
     ? { kind: "wsl", distro: key.slice("wsl:".length) }
     : LOCAL_WORKSPACE;
+}
+
+const wslUncPath = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(\/.*)?$/i;
+
+export function wslWorkspaceFromUncPath(path: string): WorkspaceEnv | null {
+  const match = wslUncPath.exec(path);
+  return match ? { kind: "wsl", distro: match[1] } : null;
+}
+
+export function workspaceCanonicalToLogical(
+  path: string,
+  env: WorkspaceEnv,
+): string | null {
+  const normalized = path.replace(/\\/g, "/");
+  if (!normalized || normalized.includes("\0")) return null;
+  if (env.kind === "local") return normalized;
+  if (normalized.startsWith("//")) {
+    const unc = wslUncPath.exec(normalized);
+    return unc && unc[1].toLowerCase() === env.distro.toLowerCase()
+      ? unc[2] || "/"
+      : null;
+  }
+  const drive = /^([a-z]):(\/.*)$/i.exec(normalized);
+  if (drive) return `/mnt/${drive[1].toLowerCase()}${drive[2]}`;
+  return normalized.startsWith("/") ? normalized : null;
 }
 
 export function currentWorkspaceScopeKey(): string {

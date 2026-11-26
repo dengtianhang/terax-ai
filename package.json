@@ -11,6 +11,8 @@
   "scripts": {
     "build:cli": "node scripts/build-cli.mjs --release",
     "build:cli:dev": "node scripts/build-cli.mjs",
+    "build:mermaid": "node scripts/build-cli.mjs --mermaid --release",
+    "build:mermaid:dev": "node scripts/build-cli.mjs --mermaid",
     "dev": "vite",
     "dev:inspect": "INSPECT=true vite",
     "build": "tsc && vite build",

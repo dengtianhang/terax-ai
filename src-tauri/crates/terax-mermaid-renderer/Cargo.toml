@@ -1,0 +1,11 @@
+[package]
+name = "terax-mermaid-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tao = "=0.37.1"
+wry = { version = "=0.57.0", default-features = false, features = ["os-webview"] }

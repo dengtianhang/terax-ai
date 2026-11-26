@@ -1,0 +1,39 @@
+.terax-split-diff .cm-mergeView {
+  height: 100%;
+  overflow: auto;
+}
+
+.terax-split-diff .cm-mergeViewEditors {
+  display: grid;
+  min-height: 100%;
+}
+
+.terax-split-diff .cm-mergeViewEditor {
+  min-width: 0;
+}
+
+.terax-split-diff .terax-diff-separator {
+  position: relative;
+  width: auto;
+  min-width: 0;
+  border-inline: 1px solid var(--border);
+  background-color: var(--muted);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.terax-split-diff .terax-diff-separator:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: -1px;
+}
+
+.terax-split-diff .cm-merge-revert .terax-diff-restore {
+  height: 20px;
+  color: var(--primary);
+  border-radius: 3px;
+}
+
+.terax-split-diff .terax-diff-restore:hover,
+.terax-split-diff .terax-diff-restore:focus-visible {
+  background-color: var(--accent);
+}

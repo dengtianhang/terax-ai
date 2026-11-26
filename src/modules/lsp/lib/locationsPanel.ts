@@ -15,7 +15,7 @@ type PanelSpec = {
   onPick: (item: LocationItem) => void;
 };
 
-const setLocationList = StateEffect.define<PanelSpec | null>();
+export const setLocationList = StateEffect.define<PanelSpec | null>();
 
 const locationsField = StateField.define<PanelSpec | null>({
   create: () => null,
@@ -23,7 +23,7 @@ const locationsField = StateField.define<PanelSpec | null>({
     for (const e of tr.effects) {
       if (e.is(setLocationList)) return e.value;
     }
-    return value;
+    return tr.docChanged ? null : value;
   },
   provide: (f) =>
     showPanel.from(f, (spec) =>

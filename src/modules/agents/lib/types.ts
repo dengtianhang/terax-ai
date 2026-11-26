@@ -1,4 +1,4 @@
-export type AgentStatus = "working" | "waiting";
+export type AgentStatus = "working" | "waiting" | "idle";
 
 export type AgentSource = "terminal" | "local";
 
@@ -6,6 +6,7 @@ type AgentSignalKind =
   | "started"
   | "working"
   | "attention"
+  | "idle"
   | "finished"
   | "exited";
 

@@ -6,6 +6,7 @@ import ReactDOM from "react-dom/client";
 import App from "./app/App";
 import { initLaunchDir } from "./lib/launchDir";
 import { USE_CUSTOM_WINDOW_CONTROLS } from "./lib/platform";
+import { DocumentLanguageBridge } from "@/lib/i18n/useDocumentLanguage";
 import { terminalDiagnosticsEnabled } from "@/modules/terminal/lib/terminalDiagnosticsEnabled";
 
 if (USE_CUSTOM_WINDOW_CONTROLS) {
@@ -33,7 +34,10 @@ await invoke("pty_close_all").catch(() => {});
 await initLaunchDir();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <App />,
+  <>
+    <App />
+    <DocumentLanguageBridge />
+  </>,
 );
 
 // Window starts hidden (per tauri.conf.json) so users never see a transparent

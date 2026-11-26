@@ -3,14 +3,16 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { buttonVariants } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { consumeLaunchFiles, getLaunchDir } from "@/lib/launchDir";
-import { IS_MAC } from "@/lib/platform";
+import { translate } from "@/lib/i18n/messages";
+import { useI18n } from "@/lib/i18n/useI18n";
+import { getExplicitLaunchDir, getLaunchDir } from "@/lib/launchDir";
+import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
-import { isMarkdownPath } from "@/lib/utils";
 import {
   type AgentLaunchRequest,
   AgentNotificationsBridge,
@@ -22,15 +24,14 @@ import {
   AgentRunBridge,
   AiMiniWindow,
   LocalAgentNotificationsBridge,
-  SelectionAskAi,
   useAiBootstrap,
   useAiLiveBridge,
   useChatStore,
-  useSelectionAskAi,
 } from "@/modules/ai";
 import { AiComposerProvider } from "@/modules/ai/lib/composer";
-import { native } from "@/modules/ai/lib/native";
 import { CommandPalette, createCommandItems } from "@/modules/command-palette";
+import { resolveSearchScope, SearchPanel, SearchDiagnostics, useSearchSidebar } from "@/modules/search";
+import { useSearchHitNavigation } from "@/modules/search/lib/useSearchHitNavigation";
 import { useControlBridge } from "@/modules/control";
 import {
   type EditorPaneHandle,
@@ -38,6 +39,12 @@ import {
   useApplyEditorFontSize,
   useEditorFileSync,
 } from "@/modules/editor";
+import {
+  editableEditorHandle,
+  isEditableEditorTab,
+  navigateEditableEditor,
+  type EditorNavigation,
+} from "@/modules/editor/lib/editorInteraction";
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
 import type { GitHistorySearchHandle } from "@/modules/git-history";
 import {
@@ -74,6 +81,7 @@ import {
   useSpacesBoot,
 } from "@/modules/spaces";
 import { StatusBar } from "@/modules/statusbar";
+import { isWorkspaceReady, newTabInReadySpace, workspaceSurfaceTabs } from "@/modules/spaces/lib/workspaceReady";
 import {
   TabSwitcherHud,
   type CloseTabsPlan,
@@ -82,7 +90,8 @@ import {
   useWindowTitle,
   useWorkspaceCwd,
 } from "@/modules/tabs";
-import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
+import { DEFAULT_SPACE_ID, type Tab } from "@/modules/tabs/lib/useTabs";
+import { repositoryContextKey } from "@/modules/source-control/repositoryTarget";
 import {
   clearFocusedTerminal,
   disposeSession,
@@ -115,8 +124,11 @@ import {
   type WorkspaceEnv,
   workspaceScopeKey,
 } from "@/modules/workspace";
+import {
+  normalizeRecentLocalPath,
+  recordRecentDirectory,
+} from "@/modules/workspace/recentDirectories";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   lazy,
@@ -128,6 +140,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import { CloseDialogs } from "./components/CloseDialogs";
 import {
   TOGGLE_BLOCK_INPUT_EVENT,
@@ -140,8 +153,14 @@ import {
   renamedPath,
   spacesEmptiedByTabs,
 } from "./hooks/tabCloseGuards";
+import { useLaunchFiles } from "./hooks/useLaunchFiles";
+import { selectSpaceTabs, useSpaceTabSelection } from "./hooks/useSpaceTabSelection";
 import { useTabCloseGuards } from "./hooks/useTabCloseGuards";
-import { useWorkspaceSwitcher } from "./hooks/useWorkspaceSwitcher";
+import {
+  useTerminalCwdAuthorization,
+  selectWorkspaceRoot,
+  useWorkspaceSwitcher,
+} from "./hooks/useWorkspaceSwitcher";
 
 // Real-application benchmark driver (scripts/app-lab). `__TERAX_BENCH__` is the literal `false`
 // in a normal build, so this is `null` and neither the import nor its chunk is emitted.
@@ -150,9 +169,25 @@ const BenchBridge = __TERAX_BENCH__
   : null;
 
 export default function App() {
+  const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
+  const activeSpaceId = useSpaces((s) => s.activeId);
+  const spacesHydrated = useSpaces((s) => s.hydrated);
+  const allSpaces = useSpaces((s) => s.spaces);
+  const failedRootSpaceIds = useSpaces((s) => s.failedRootSpaceIds);
+  const activeSpace = useSpaces((s) =>
+    s.spaces.find((space) => space.id === s.activeId),
+  );
+  const canWarmTab = useCallback((tab: Tab) => {
+    const state = useSpaces.getState();
+    const currentSpace = state.spaces.find((space) => space.id === state.activeId);
+    return tab.spaceId === activeSpaceId && state.activeId === activeSpaceId &&
+      currentSpace === activeSpace &&
+      isWorkspaceReady(spacesHydrated, activeSpace, workspaceEnv, failedRootSpaceIds) &&
+      isWorkspaceReady(state.hydrated, currentSpace, useWorkspaceEnvStore.getState().env, state.failedRootSpaceIds);
+  }, [activeSpaceId, spacesHydrated, activeSpace, workspaceEnv, failedRootSpaceIds]);
   const {
     tabs,
-    activeId,
+    activeId: selectedTabId,
     setActiveId,
     allocId,
     booted,
@@ -193,28 +228,30 @@ export default function App() {
     closeActivePane,
     closePaneByLeaf,
     resetWorkspace,
-  } = useTabs(getLaunchDir() ? { cwd: getLaunchDir() } : undefined);
+  } = useTabs(getLaunchDir() ? { cwd: getLaunchDir() } : undefined, canWarmTab);
+
+  const { spaceTabs, activeTab } = useMemo(
+    () => selectSpaceTabs(tabs, activeSpaceId, selectedTabId),
+    [tabs, activeSpaceId, selectedTabId],
+  );
+  const activeId = activeTab?.id ?? 0;
+  const activeTerminalTab = activeTab?.kind === "terminal" ? activeTab : null;
+  const activeLeafId = activeTerminalTab?.activeLeafId ?? null;
 
   // Mirror `tabs` into a ref so callbacks scheduled with `setTimeout`
   // (e.g. cdInNewTab) read the latest pane state instead of a stale closure.
   const tabsRef = useRef(tabs);
   const activeIdRef = useRef(activeId);
 
-  const activeTerminalTab = useMemo(() => {
-    const t = tabs.find((x) => x.id === activeId);
-    return t && t.kind === "terminal" ? t : null;
-  }, [tabs, activeId]);
-  const activeLeafId = activeTerminalTab?.activeLeafId ?? null;
-
   const searchAddons = useRef<Map<number, TerminalSearchController>>(new Map());
   const [activeSearchAddon, setActiveSearchAddon] =
-    useState<TerminalSearchController | null>(null);
+    useState<OwnedSearchHandle<TerminalSearchController> | null>(null);
   const searchInlineRef = useRef<SearchInlineHandle | null>(null);
   const terminalRefs = useRef<Map<number, TerminalPaneHandle>>(new Map());
   const editorRefs = useRef<Map<number, EditorPaneHandle>>(new Map());
   const previewRefs = useRef<Map<number, PreviewPaneHandle>>(new Map());
   const [activeEditorHandle, setActiveEditorHandle] =
-    useState<EditorPaneHandle | null>(null);
+    useState<OwnedSearchHandle<EditorPaneHandle> | null>(null);
   const [gitHistoryHandle, setGitHistoryHandle] =
     useState<GitHistorySearchHandle | null>(null);
   const { zoomIn, zoomOut, zoomReset } = useZoom();
@@ -236,7 +273,6 @@ export default function App() {
     setActiveEditorHandle(null);
   }, []);
 
-  const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
   const setWorkspaceEnv = useWorkspaceEnvStore((s) => s.setEnv);
   const {
     home,
@@ -244,6 +280,7 @@ export default function App() {
     launchCwdResolved,
     switchWorkspace,
     adoptWorkspaceEnv,
+    authorizeWorkspacePath,
   } = useWorkspaceSwitcher({
     tabsRef,
     workspaceEnv,
@@ -252,8 +289,27 @@ export default function App() {
     clearWorkspaceState,
   });
 
-  const activeSpaceId = useSpaces((s) => s.activeId);
-  const spacesHydrated = useSpaces((s) => s.hydrated);
+  const workspaceReady = isWorkspaceReady(
+    spacesHydrated,
+    activeSpace,
+    workspaceEnv,
+    failedRootSpaceIds,
+  );
+  const searchScope = useMemo(() => resolveSearchScope({
+    hydrated: spacesHydrated, activeSpace, workspace: workspaceEnv, failedRootSpaceIds,
+  }), [spacesHydrated, activeSpace, workspaceEnv, failedRootSpaceIds]);
+  const workspaceContextKey = JSON.stringify([
+    activeSpaceId,
+    activeSpace ? workspaceScopeKey(activeSpace.env) : null,
+    activeSpace?.root,
+  ]);
+  const workspaceContext = useMemo(
+    () => ({ key: workspaceContextKey }),
+    [workspaceContextKey],
+  );
+  const workspaceContextRef = useRef(workspaceContext);
+  workspaceContextRef.current = workspaceContext;
+  const workspaceSelectionRef = useRef(0);
   const activeSpaceIdRef = useRef(activeSpaceId);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
@@ -264,64 +320,87 @@ export default function App() {
 
   const handleWorkspaceChange = useCallback(
     async (env: WorkspaceEnv) => {
-      const switched = await switchWorkspace(env);
-      if (switched && activeSpaceId) {
-        useSpaces.getState().setEnv(activeSpaceId, env);
+      if (!spacesHydrated || !activeSpaceId || !activeSpace) return;
+      const selection = ++workspaceSelectionRef.current;
+      const isCurrent = () =>
+        workspaceContextRef.current === workspaceContext &&
+        workspaceSelectionRef.current === selection &&
+        useSpaces.getState().activeId === activeSpaceId;
+      const nextHome = await switchWorkspace(
+        env,
+        () =>
+          isCurrent() &&
+          workspaceScopeKey(useWorkspaceEnvStore.getState().env) ===
+            workspaceScopeKey(workspaceEnv),
+      );
+      if (nextHome !== null && isCurrent()) {
+        useSpaces.getState().setEnv(activeSpaceId, env, nextHome);
       }
     },
-    [switchWorkspace, activeSpaceId],
+    [
+      switchWorkspace,
+      activeSpaceId,
+      spacesHydrated,
+      activeSpace,
+      workspaceContext,
+      workspaceEnv,
+    ],
   );
 
-  useSpacesBoot({
+  const blockedRestoredTerminalIds = useSpacesBoot({
     ready: launchCwdResolved,
     launchCwd,
+    explicitLaunchDir: getExplicitLaunchDir(),
     home,
     allocId,
     replaceTabs,
     markBooted,
     setActiveSpaceForNewTabs,
     adoptWorkspaceEnv,
+    authorizeWorkspacePath,
+    scopeKey: activeSpaceId
+      ? `${activeSpaceId}:${workspaceScopeKey(workspaceEnv)}`
+      : undefined,
   });
+  const surfaceTabs = useMemo(
+    () => workspaceSurfaceTabs(
+      tabs,
+      { spaces: allSpaces, hydrated: spacesHydrated, failedRootSpaceIds },
+      blockedRestoredTerminalIds,
+    ),
+    [tabs, allSpaces, spacesHydrated, failedRootSpaceIds, blockedRestoredTerminalIds],
+  );
 
   useSpacePersistence({
     tabs,
-    activeId,
+    activeId: selectedTabId,
     activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
     enabled: spacesHydrated,
   });
 
-  const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {
-    if (!spacesHydrated || !activeSpaceId) return;
-    setActiveSpaceForNewTabs(activeSpaceId);
-    const prev = prevSpaceRef.current;
-    prevSpaceRef.current = activeSpaceId;
-    if (prev === null || prev === activeSpaceId) return;
-    const meta = useSpaces
-      .getState()
-      .spaces.find((s) => s.id === activeSpaceId);
-    if (meta) void adoptWorkspaceEnv(meta.env);
-    const inSpace = tabsRef.current.filter((t) => t.spaceId === activeSpaceId);
-    if (inSpace.length === 0) return;
-    // Keep the active tab if it already belongs to the newly active space (a
-    // cross-space jump set it explicitly); else fall to the space's last tab.
-    if (inSpace.some((t) => t.id === activeId)) return;
-    setActiveId(inSpace[inSpace.length - 1].id);
-  }, [
+    if (!spacesHydrated || !activeSpace ||
+      workspaceScopeKey(activeSpace.env) === workspaceScopeKey(workspaceEnv)) return;
+    let current = true;
+    void adoptWorkspaceEnv(activeSpace.env, () => {
+      const state = useSpaces.getState();
+      return current && workspaceContextRef.current === workspaceContext &&
+        state.activeId === activeSpace.id &&
+        state.spaces.find((space) => space.id === state.activeId) === activeSpace;
+    });
+    return () => { current = false; };
+  }, [spacesHydrated, activeSpace, workspaceEnv, workspaceContext, adoptWorkspaceEnv]);
+
+  useSpaceTabSelection({
     activeSpaceId,
-    activeId,
-    spacesHydrated,
-    setActiveSpaceForNewTabs,
+    hydrated: spacesHydrated,
+    activeId: selectedTabId,
+    tabsRef,
     setActiveId,
-    adoptWorkspaceEnv,
-  ]);
+    setActiveSpaceForNewTabs,
+  });
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
-
-  const spaceTabs = useMemo(
-    () => tabs.filter((t) => t.spaceId === (activeSpaceId ?? DEFAULT_SPACE_ID)),
-    [tabs, activeSpaceId],
-  );
 
   const {
     sidebarRef,
@@ -334,9 +413,19 @@ export default function App() {
     toggleSidebar,
     cycleSidebarView,
     openSidebarView,
+    explorerSearchShortcut,
     persistSidebarWidth,
     toggleExplorerFocus,
   } = useSidebarPanel(explorerRef);
+
+  const workspaceSearchSidebar = useSearchSidebar({
+    scope: searchScope,
+    ready: workspaceReady,
+    view: sidebarView,
+    collapsed: sidebarCollapsed,
+    openView: openSidebarView,
+  });
+  const openWorkspaceSearch = workspaceSearchSidebar.open;
 
   const [newEditorOpen, setNewEditorOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -362,36 +451,45 @@ export default function App() {
 
   const { hasComposer, keysLoaded } = useAiBootstrap();
 
-  const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
+  const activeEditableEditor = isEditableEditorTab(activeTab);
+  const getActiveEditableEditorHandle = useCallback(
+    () => editableEditorHandle(activeTab, editorRefs.current.get(activeId)),
+    [activeTab, activeId],
+  );
   const isGitHistoryTab = activeTab?.kind === "git-history";
 
   useEditorFileSync({ tabs, tabsRef, editorRefs });
   useThemeFileEditing({ tabsRef, openFileTab });
 
+  const { authorizeCwd: handleTerminalCwd, resolveCwd: resolveInheritedCwd } =
+    useTerminalCwdAuthorization(tabsRef, setLeafCwd, authorizeWorkspacePath);
+
   const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(
     activeTab,
-    tabs,
-    launchCwd ?? home,
+    workspaceReady
+      ? spaceTabs.filter((tab) => !blockedRestoredTerminalIds.has(tab.id))
+      : [],
+    workspaceReady ? (activeSpace?.root ?? null) : null,
+    `${workspaceContextKey}:${workspaceReady}`,
+    resolveInheritedCwd,
   );
 
   useWindowTitle(activeTab, explorerRoot);
 
   useEffect(() => {
-    setActiveSearchAddon(
-      activeLeafId !== null
-        ? (searchAddons.current.get(activeLeafId) ?? null)
-        : null,
-    );
-    setActiveEditorHandle(editorRefs.current.get(activeId) ?? null);
+    const addon = activeLeafId === null ? undefined : searchAddons.current.get(activeLeafId);
+    const editor = editorRefs.current.get(activeId);
+    setActiveSearchAddon(activeLeafId !== null && addon ? { ownerId: activeLeafId, handle: addon } : null);
+    setActiveEditorHandle(editor ? { ownerId: activeId, handle: editor } : null);
   }, [activeId, activeLeafId]);
 
   const handleSearchReady = useCallback(
     (leafId: number, addon: TerminalSearchController) => {
       searchAddons.current.set(leafId, addon);
-      if (leafId === activeLeafId) setActiveSearchAddon(addon);
+      if (leafId === activeLeafId) setActiveSearchAddon({ ownerId: leafId, handle: addon });
     },
     [activeLeafId],
   );
@@ -440,6 +538,7 @@ export default function App() {
     pendingCloseMany,
     closeManyConfirming,
     handleClose,
+    handleCloseTabsToLeft,
     handleCloseTabsToRight,
     handleCloseOtherTabs,
     confirmClose,
@@ -453,7 +552,7 @@ export default function App() {
     handlePathsDeleted,
   } = useTabCloseGuards({
     tabs,
-    activeId,
+    activeId: selectedTabId,
     disposeTab,
     disposeDeletedTabs,
     disposeTabs,
@@ -491,13 +590,13 @@ export default function App() {
 
   // Most-recently-used tab ids, most recent first, pruned to live tabs. Drives
   // the Ctrl+Tab quick switcher so it cycles by recency, not strip order.
-  const mruRef = useRef<number[]>([activeId]);
+  const mruRef = useRef<number[]>([selectedTabId]);
   useEffect(() => {
     mruRef.current = [
-      activeId,
-      ...mruRef.current.filter((id) => id !== activeId),
+      selectedTabId,
+      ...mruRef.current.filter((id) => id !== selectedTabId),
     ];
-  }, [activeId]);
+  }, [selectedTabId]);
   useEffect(() => {
     const live = new Set(tabs.map((t) => t.id));
     mruRef.current = mruRef.current.filter((id) => live.has(id));
@@ -517,7 +616,8 @@ export default function App() {
   const { state: switcherState, step: stepSwitcher } = useTabSwitcher({
     getOrder: getSwitcherOrder,
     onCommit: (id) => {
-      if (tabsRef.current.some((t) => t.id === id)) setActiveId(id);
+      const spaceId = useSpaces.getState().activeId ?? DEFAULT_SPACE_ID;
+      if (tabsRef.current.some((t) => t.id === id && t.spaceId === spaceId)) setActiveId(id);
     },
   });
 
@@ -530,17 +630,14 @@ export default function App() {
   }, []);
 
   const captureActiveSelection = useCallback((): string | null => {
-    const t = tabs.find((x) => x.id === activeId);
+    const t = activeTab;
     if (!t) return null;
     if (t.kind === "terminal") {
       const lid = t.activeLeafId;
       return terminalRefs.current.get(lid)?.getSelection() ?? null;
     }
-    if (t.kind === "editor") {
-      return editorRefs.current.get(activeId)?.getSelection() ?? null;
-    }
-    return null;
-  }, [tabs, activeId]);
+    return getActiveEditableEditorHandle()?.getSelection() ?? null;
+  }, [activeTab, getActiveEditableEditorHandle]);
 
   const togglePanelAndFocus = useCallback(() => {
     if (!hasComposer) {
@@ -585,36 +682,36 @@ export default function App() {
       return;
     }
     const source: "terminal" | "editor" =
-      activeTab?.kind === "editor" ? "editor" : "terminal";
+      activeEditableEditor ? "editor" : "terminal";
     attachSelection(selection, source);
   }, [
     hasComposer,
     captureActiveSelection,
     focusInput,
     attachSelection,
-    activeTab,
+    activeEditableEditor,
   ]);
 
-  const { askPopup, setAskPopup, onAskFromSelection } = useSelectionAskAi({
-    captureActiveSelection,
-    askFromSelection,
-  });
-  const askPresence = usePresence(Boolean(askPopup), 120);
+  const openNewEditor = useCallback(() => {
+    if (!workspaceReady) return;
+    setNewEditorOpen(true);
+  }, [workspaceReady]);
 
-  const openNewTab = useCallback(() => {
-    newTab(inheritedCwdForNewTab());
-  }, [newTab, inheritedCwdForNewTab]);
+  const openNewTab = useOpenNewTab(workspaceReady, newTab, inheritedCwdForNewTab);
 
   const openNewPrivateTab = useCallback(() => {
+    if (!workspaceReady) return;
     newPrivateTab(inheritedCwdForNewTab());
-  }, [newPrivateTab, inheritedCwdForNewTab]);
+  }, [workspaceReady, newPrivateTab, inheritedCwdForNewTab]);
 
   const openNewBlockTab = useCallback(() => {
+    if (!workspaceReady) return;
     newBlockTab(inheritedCwdForNewTab());
-  }, [newBlockTab, inheritedCwdForNewTab]);
+  }, [workspaceReady, newBlockTab, inheritedCwdForNewTab]);
 
   const launchAgentGroup = useCallback(
     (request: AgentLaunchRequest) => {
+      if (!workspaceReady) return;
       const command = validateAgentLaunchCommand(request.command);
       if (!command.ok) return;
       const launcher = findAgentLauncher(request.agent);
@@ -649,7 +746,7 @@ export default function App() {
         })();
       }
     },
-    [inheritedCwdForNewTab, newAgentGroupTab],
+    [workspaceReady, inheritedCwdForNewTab, newAgentGroupTab],
   );
 
   const sendCd = useCallback(
@@ -663,8 +760,102 @@ export default function App() {
     [activeLeafId],
   );
 
+  const recentDirectoriesAvailable =
+    workspaceReady &&
+    activeSpace?.env.kind === "local" &&
+    workspaceEnv.kind === "local";
+  const handleWorkspaceDirectoryChange = useCallback(
+    (path: string, fromRecent = false) => {
+      if (!spacesHydrated || !activeSpaceId || !activeSpace) return;
+      if (fromRecent && !recentDirectoriesAvailable) return;
+      const selection = ++workspaceSelectionRef.current;
+      const isCurrent = () => {
+        const state = useSpaces.getState();
+        const runtime = useWorkspaceEnvStore.getState().env;
+        return (
+          workspaceContextRef.current === workspaceContext &&
+          workspaceSelectionRef.current === selection &&
+          state.activeId === activeSpaceId &&
+          workspaceScopeKey(runtime) === workspaceScopeKey(workspaceEnv) &&
+          (!fromRecent ||
+            (state.spaces.includes(activeSpace) &&
+              isWorkspaceReady(
+                state.hydrated,
+                activeSpace,
+                runtime,
+                state.failedRootSpaceIds,
+              )))
+        );
+      };
+      void selectWorkspaceRoot(
+        path,
+        activeSpace.env,
+        isCurrent,
+        (root) => {
+          setWorkspaceEnv(activeSpace.env);
+          useSpaces.getState().setRoot(activeSpaceId, root);
+          sendCd(root);
+          if (
+            activeSpace.env.kind === "local" &&
+            workspaceEnv.kind === "local" &&
+            normalizeRecentLocalPath(root, IS_WINDOWS) !== null
+          ) {
+            void recordRecentDirectory(root).catch(() =>
+              toast.error(
+                translate(
+                  usePreferencesStore.getState().locale,
+                  "recentDirectories.saveFailed",
+                ),
+              ),
+            );
+          }
+        },
+        fromRecent
+          ? {
+              requireDirectory: true,
+              onUnavailable: () =>
+                toast.error(
+                  translate(
+                    usePreferencesStore.getState().locale,
+                    "recentDirectories.unavailable",
+                  ),
+                ),
+            }
+          : undefined,
+      );
+    },
+    [
+      spacesHydrated,
+      activeSpaceId,
+      activeSpace,
+      workspaceContext,
+      workspaceEnv,
+      setWorkspaceEnv,
+      sendCd,
+      recentDirectoriesAvailable,
+    ],
+  );
+
+  const openRecentInNewWindow = useCallback((path: string) => {
+    if (!recentDirectoriesAvailable) return;
+    const request = ++workspaceSelectionRef.current;
+    const isCurrent = () => workspaceContextRef.current === workspaceContext &&
+      workspaceSelectionRef.current === request;
+    const reportUnavailable = () => toast.error(translate(
+      usePreferencesStore.getState().locale, "recentDirectories.unavailable",
+    ));
+    void selectWorkspaceRoot(path, workspaceEnv, isCurrent, (root) => {
+      void invoke("open_workspace_window", { path: root }).then(() =>
+        recordRecentDirectory(root).catch(() => toast.error(translate(
+          usePreferencesStore.getState().locale, "recentDirectories.saveFailed",
+        ))), reportUnavailable,
+      );
+    }, { requireDirectory: true, onUnavailable: reportUnavailable });
+  }, [recentDirectoriesAvailable, workspaceContext, workspaceEnv]);
+
   const cdInNewTab = useCallback(
     (path: string) => {
+      if (!workspaceReady) return;
       const tabId = newTab(path);
       setTimeout(() => {
         const tab = tabsRef.current.find((x) => x.id === tabId);
@@ -675,58 +866,10 @@ export default function App() {
         t.focus();
       }, 80);
     },
-    [newTab],
+    [workspaceReady, newTab],
   );
 
-  const handleOpenFile = useCallback(
-    (path: string, pin?: boolean) => {
-      // Markdown opens in its rendered view by default; a per-tab toggle flips
-      // it to the raw editor. Other files default to preview (pin=false);
-      // explicit actions like context-menu "Open" pass pin=true to persist.
-      if (isMarkdownPath(path)) newMarkdownTab(path);
-      else openFileTab(path, pin ?? false);
-    },
-    [openFileTab, newMarkdownTab],
-  );
-
-  const openLaunchFiles = useCallback(
-    (paths: string[]) => {
-      for (const path of paths) handleOpenFile(path, true);
-    },
-    [handleOpenFile],
-  );
-
-  // Warm start: the backend emits once the window already exists. Attach on
-  // mount so an "Open With" that lands mid-restore isn't dropped — the backend
-  // also seeds the drain-once state, so the boot drain below is the safety net.
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    (async () => {
-      const off = await listen<string[]>("terax:open-file", (e) => {
-        openLaunchFiles(e.payload);
-      });
-      if (disposed) off();
-      else unlisten = off;
-    })();
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [openLaunchFiles]);
-
-  // Cold start: files arrive as CLI args (Linux/Windows) or the macOS open-files
-  // event, and get_launch_files drains them once. Wait for `booted` — the spaces
-  // restore ends in replaceTabs(), which overwrites the whole tab list and would
-  // discard a launch tab opened before it, making the file flash open and vanish.
-  // Booting first also lands the tab in the restored active space, and lets
-  // openFileTab dedupe against a session that already had the file open.
-  useEffect(() => {
-    if (!booted) return;
-    void (async () => {
-      openLaunchFiles(await consumeLaunchFiles());
-    })();
-  }, [booted, openLaunchFiles]);
+  const { handleOpenFile, openLaunchFiles } = useLaunchFiles(booted, openFileTab, newMarkdownTab);
 
   const handleExplorerPathRenamed = useCallback(
     (from: string, to: string) => {
@@ -776,14 +919,16 @@ export default function App() {
       ? activeTab.path
       : null;
   const isRepositoryContextCurrent = useCallback(
-    (spaceId: string, workspaceKey: string) => {
-      const currentSpaceId = useSpaces.getState().activeId ?? DEFAULT_SPACE_ID;
-      const currentWorkspaceKey = workspaceScopeKey(
-        useWorkspaceEnvStore.getState().env,
-      );
-      return spaceId === currentSpaceId && workspaceKey === currentWorkspaceKey;
+    (spaceId: string, contextKey: string) => {
+      const state = useSpaces.getState();
+      const currentSpace = state.spaces.find((space) => space.id === state.activeId);
+      const env = useWorkspaceEnvStore.getState().env;
+      return workspaceContextRef.current === workspaceContext &&
+        currentSpace === activeSpace && spaceId === state.activeId &&
+        isWorkspaceReady(state.hydrated, currentSpace, env, state.failedRootSpaceIds) &&
+        contextKey === repositoryContextKey(spaceId, workspaceScopeKey(env), currentSpace?.root ?? null);
     },
-    [],
+    [activeSpace, workspaceContext],
   );
   const openSourceControl = useCallback(() => {
     openSidebarView("source-control");
@@ -799,7 +944,9 @@ export default function App() {
     followActiveContext: handleFollowRepositoryContext,
   } = useRepositoryTargeting({
     spaceId: sourceControlSpaceId,
-    workspaceKey: workspaceScopeKey(workspaceEnv),
+    workspaceKey: repositoryContextKey(sourceControlSpaceId, workspaceScopeKey(workspaceEnv), activeSpace?.root ?? null),
+    spaceRoot: activeSpace?.root ?? null,
+    ready: workspaceReady,
     isContextCurrent: isRepositoryContextCurrent,
     openSourceControl,
     openCommitHistoryTab,
@@ -807,8 +954,14 @@ export default function App() {
   const explorerGitDecorations = usePreferencesStore(
     (s) => s.explorerGitDecorations,
   );
+  const autoRefreshSourceControl = usePreferencesStore(
+    (s) => s.hydrated && s.sourceControlAutoRefresh,
+  );
   const { sourceControl, toggleSourceControl, openGitGraphFromContext } =
     useSourceControlContext({
+      spaceId: sourceControlSpaceId,
+      spaceRoot: workspaceReady ? (activeSpace?.root ?? null) : null,
+      workspaceReady,
       activeTab,
       tabs,
       activeTerminalLeafCwd,
@@ -819,6 +972,7 @@ export default function App() {
       sidebarView,
       sidebarCollapsed,
       explorerGitDecorations,
+      autoRefresh: autoRefreshSourceControl,
       repositoryTarget: sourceControlRepositoryTarget,
       cycleSidebarView,
       openCommitHistoryTab,
@@ -862,12 +1016,14 @@ export default function App() {
 
   const swapActivePane = useCallback(
     (direction: "left" | "right" | "up" | "down") => {
+      if (!activeId) return;
       swapActivePaneInDirection(activeId, direction, livePaneBounds(activeId));
     },
     [activeId, livePaneBounds, swapActivePaneInDirection],
   );
 
   const handleCloseTabOrPane = useCallback(() => {
+    if (!activeId) return;
     const t = tabsRef.current.find((x) => x.id === activeId);
     if (t?.kind === "terminal" && leafIds(t.paneTree).length > 1) {
       closeActivePane(activeId);
@@ -896,11 +1052,13 @@ export default function App() {
     () => ({
       "commandPalette.open": () => openCommandPalette("commands"),
       "commandPalette.content": () => openCommandPalette("content"),
+      "workspace.search": openWorkspaceSearch,
+      ...explorerSearchShortcut,
       "tab.new": openNewTab,
       "tab.newBlock": openNewBlockTab,
       "tab.newPrivate": openNewPrivateTab,
       "tab.newPreview": () => openPreviewTab(""),
-      "tab.newEditor": () => setNewEditorOpen(true),
+      "tab.newEditor": openNewEditor,
       "tab.close": handleCloseTabOrPane,
       "tab.next": () => stepSwitcher(1),
       "tab.prev": () => stepSwitcher(-1),
@@ -914,8 +1072,8 @@ export default function App() {
       "space.overview": () => setSwitcherOpen(true),
       "pane.splitRight": () => splitActivePaneInActiveTab("row"),
       "pane.splitDown": () => splitActivePaneInActiveTab("col"),
-      "pane.focusNext": () => focusNextPaneInTab(activeId, 1),
-      "pane.focusPrev": () => focusNextPaneInTab(activeId, -1),
+      "pane.focusNext": () => { if (activeId) focusNextPaneInTab(activeId, 1); },
+      "pane.focusPrev": () => { if (activeId) focusNextPaneInTab(activeId, -1); },
       "pane.swapLeft": () => swapActivePane("left"),
       "pane.swapRight": () => swapActivePane("right"),
       "pane.swapUp": () => swapActivePane("up"),
@@ -929,9 +1087,9 @@ export default function App() {
       "blocks.prev": () => navigateFocusedBlocks(-1),
       "blocks.next": () => navigateFocusedBlocks(1),
       "search.focus": () => {
-        const editor = editorRefs.current.get(activeId);
+        const editor = getActiveEditableEditorHandle();
         if (editor) editor.openSearch();
-        else searchInlineRef.current?.focus();
+        else if (!isEditorTab) searchInlineRef.current?.focus();
       },
       "ai.toggle": togglePanelAndFocus,
       "ai.toggleMini": () => {
@@ -941,7 +1099,7 @@ export default function App() {
         }
         toggleMini();
       },
-      "ai.askSelection": onAskFromSelection,
+      "ai.askSelection": askFromSelection,
       "agent.focusAttention": () => {
         const t = nextAttentionTarget();
         if (t) activateAgentTarget(t.tabId, t.leafId);
@@ -954,25 +1112,30 @@ export default function App() {
       "view.zoomOut": zoomOut,
       "view.zoomReset": zoomReset,
       "view.zenMode": () => setZenMode((v) => !v),
-      "editor.undo": () => editorRefs.current.get(activeId)?.undo(),
-      "editor.redo": () => editorRefs.current.get(activeId)?.redo(),
+      "editor.undo": () => getActiveEditableEditorHandle()?.undo(),
+      "editor.redo": () => getActiveEditableEditorHandle()?.redo(),
       "editor.save": () => {
-        void editorRefs.current.get(activeId)?.save();
+        void getActiveEditableEditorHandle()?.save();
       },
       "editor.aiComplete": () =>
-        editorRefs.current.get(activeId)?.triggerAiComplete(),
+        getActiveEditableEditorHandle()?.triggerAiComplete(),
       "editor.codeComplete": () =>
-        editorRefs.current.get(activeId)?.triggerCodeComplete(),
+        getActiveEditableEditorHandle()?.triggerCodeComplete(),
     }),
     [
       activeId,
+      getActiveEditableEditorHandle,
+      isEditorTab,
       openCommandPalette,
+      openWorkspaceSearch,
+      explorerSearchShortcut,
       stepSwitcher,
       cycleSpace,
       handleCloseTabOrPane,
       openNewTab,
       openNewBlockTab,
       openNewPrivateTab,
+      openNewEditor,
       openPreviewTab,
       activeSpaceId,
       selectByIndex,
@@ -983,7 +1146,7 @@ export default function App() {
       hasComposer,
       togglePanelAndFocus,
       toggleMini,
-      onAskFromSelection,
+      askFromSelection,
       toggleSidebar,
       toggleExplorerFocus,
       toggleHiddenFiles,
@@ -996,6 +1159,7 @@ export default function App() {
 
   const shortcutsDisabled = useCallback(
     (id: ShortcutId, e: KeyboardEvent) => {
+      if ((e.target as Element | null)?.closest("[data-pane-close]")) return true;
       const terminalPaneCount =
         activeTab?.kind === "terminal"
           ? leafIds(activeTab.paneTree).length
@@ -1008,8 +1172,10 @@ export default function App() {
         id === "editor.aiComplete" ||
         id === "editor.codeComplete"
       ) {
-        return activeTab?.kind !== "editor";
+        return !activeEditableEditor;
       }
+      if (id === "search.focus" && isEditorTab && !activeEditableEditor)
+        return true;
       if (id === "ai.askSelection") {
         const target =
           (e.target as HTMLElement | null) ?? document.activeElement;
@@ -1023,7 +1189,7 @@ export default function App() {
         // fall through (we never preventDefault when disabled).
         const target =
           (e.target as HTMLElement | null) ?? document.activeElement;
-        return !isTerminalSurfaceTarget(target);
+        return activeTab?.kind !== "terminal" || !isTerminalSurfaceTarget(target);
       }
       if (
         id === "terminal.toggleInput" ||
@@ -1045,7 +1211,7 @@ export default function App() {
       }
       return false;
     },
-    [activeTab, captureActiveSelection],
+    [activeTab, activeEditableEditor, isEditorTab, captureActiveSelection],
   );
 
   useGlobalShortcuts(shortcutHandlers, { isDisabled: shortcutsDisabled });
@@ -1063,15 +1229,19 @@ export default function App() {
       if (h) {
         editorRefs.current.set(id, h);
         const pending = pendingEditorNavigation.current.get(id);
-        if (pending != null) {
+        if (pending != null && !pending.isValid) {
           pendingEditorNavigation.current.delete(id);
-          if (pending.line === undefined) h.focus();
-          else h.gotoLine(pending.line, { focus: pending.focus });
+          navigateEditableEditor(
+            tabsRef.current.find((tab) => tab.id === id),
+            h,
+            pending,
+            pendingEditorNavigation.current,
+          );
         }
       } else {
         editorRefs.current.delete(id);
       }
-      if (id === activeId) setActiveEditorHandle(h);
+      if (id === activeId) setActiveEditorHandle(h ? { ownerId: id, handle: h } : null);
     },
     [activeId],
   );
@@ -1087,20 +1257,6 @@ export default function App() {
   const handlePreviewUrl = useCallback(
     (id: number, url: string) => updateTab(id, { url }),
     [updateTab],
-  );
-
-  const authorizedCwds = useRef(new Set<string>());
-  const handleTerminalCwd = useCallback(
-    (leafId: number, cwd: string) => {
-      setLeafCwd(leafId, cwd);
-      if (cwd && !authorizedCwds.current.has(cwd)) {
-        authorizedCwds.current.add(cwd);
-        native.workspaceAuthorize(cwd).catch(() => {
-          authorizedCwds.current.delete(cwd);
-        });
-      }
-    },
-    [setLeafCwd],
   );
 
   const handleFocusLeaf = useCallback(
@@ -1142,50 +1298,41 @@ export default function App() {
     [updateTab],
   );
 
-  const searchTarget = useMemo<SearchTarget>(() => {
-    if (isTerminalTab && activeLeafId !== null && activeSearchAddon)
-      return {
-        kind: "terminal",
-        addon: activeSearchAddon,
-        focus: () => terminalRefs.current.get(activeLeafId)?.focus(),
-      };
-    if (isEditorTab && activeEditorHandle)
-      return {
-        kind: "editor",
-        handle: activeEditorHandle,
-        focus: () => activeEditorHandle.focus(),
-      };
-    if (isGitHistoryTab && gitHistoryHandle)
-      return {
-        kind: "git-history",
-        handle: gitHistoryHandle,
-        focus: () => {},
-      };
-    return null;
-  }, [
-    isTerminalTab,
-    isEditorTab,
-    isGitHistoryTab,
-    activeLeafId,
-    activeSearchAddon,
-    activeEditorHandle,
-    gitHistoryHandle,
-  ]);
+  const searchTarget = useMemo(
+    () => resolveSearchTarget(
+      activeId,
+      activeLeafId,
+      activeSearchAddon,
+      activeEditableEditor ? activeEditorHandle : null,
+      isGitHistoryTab ? gitHistoryHandle : null,
+      terminalRefs,
+    ),
+    [activeId, activeLeafId, activeSearchAddon, activeEditableEditor, activeEditorHandle, isGitHistoryTab, gitHistoryHandle],
+  );
 
   const activeCwd = activeTerminalLeafCwd;
 
   const handleNewSpace = useCallback(() => {
+    if (!workspaceReady) return null;
     const { spaces, create, setActive } = useSpaces.getState();
+    const inheritedCwd = inheritedCwdForNewTab();
+    if (!inheritedCwd) return null;
     const meta = create({
       name: `Space ${spaces.length + 1}`,
-      root: activeCwd ?? home ?? null,
+      root: inheritedCwd,
       env: workspaceEnv,
     });
     setActiveSpaceForNewTabs(meta.id);
-    newTab(activeCwd ?? undefined);
+    newTab(inheritedCwd ?? undefined);
     setActive(meta.id);
     return meta.id;
-  }, [activeCwd, home, workspaceEnv, newTab, setActiveSpaceForNewTabs]);
+  }, [
+    workspaceReady,
+    inheritedCwdForNewTab,
+    workspaceEnv,
+    newTab,
+    setActiveSpaceForNewTabs,
+  ]);
 
   const handleDeleteSpace = useCallback(
     (id: string) => {
@@ -1220,10 +1367,7 @@ export default function App() {
 
   const handleNewTabInSpace = useCallback(
     (spaceId: string) => {
-      const root = useSpaces
-        .getState()
-        .spaces.find((s) => s.id === spaceId)?.root;
-      newTabInSpace(spaceId, root ?? undefined);
+      newTabInReadySpace(spaceId, useSpaces.getState(), newTabInSpace);
     },
     [newTabInSpace],
   );
@@ -1267,7 +1411,7 @@ export default function App() {
             openNewTab,
             openNewBlock: openNewBlockTab,
             openNewPrivate: openNewPrivateTab,
-            openNewEditor: () => setNewEditorOpen(true),
+            openNewEditor,
             openNewPreview: () => openPreviewTab(""),
             openGitGraph: openGitGraphFromContext,
             toggleSourceControl,
@@ -1276,6 +1420,7 @@ export default function App() {
             splitPaneDown: () => splitActivePaneInActiveTab("col"),
             focusSearch: () => searchInlineRef.current?.focus(),
             focusExplorerSearch: () => explorerRef.current?.focusSearch(),
+            openWorkspaceSearch,
             toggleSidebar,
             toggleHiddenFiles,
             toggleAi: togglePanelAndFocus,
@@ -1299,8 +1444,10 @@ export default function App() {
       openNewTab,
       openNewBlockTab,
       openNewPrivateTab,
+      openNewEditor,
       openPreviewTab,
       openGitGraphFromContext,
+      openWorkspaceSearch,
       toggleSourceControl,
       handleCloseTabOrPane,
       splitActivePaneInActiveTab,
@@ -1313,18 +1460,40 @@ export default function App() {
     ],
   );
 
-  const pendingEditorNavigation = useRef<
-    Map<number, { line?: number; focus: boolean }>
-  >(new Map());
+  const pendingEditorNavigation = useRef<Map<number, EditorNavigation>>(
+    new Map(),
+  );
+  const getCurrentSearchScope = useCallback(() => {
+    const state = useSpaces.getState();
+    return resolveSearchScope({ hydrated: state.hydrated, activeSpace: state.spaces.find((space) => space.id === state.activeId), workspace: useWorkspaceEnvStore.getState().env, failedRootSpaceIds: state.failedRootSpaceIds });
+  }, []);
+  const subscribeSearchScope = useCallback((onChange: () => void) => {
+    const spaces = useSpaces.subscribe(onChange);
+    const workspace = useWorkspaceEnvStore.subscribe(onChange);
+    return () => { spaces(); workspace(); };
+  }, []);
+  const canonicalizeSearchPath = useCallback((path: string, workspace: WorkspaceEnv) => invoke<string>("fs_canonicalize", { path, workspace }), []);
+  const openSearchHit = useSearchHitNavigation({ tabs, activeId, getScope: getCurrentSearchScope, subscribeScope: subscribeSearchScope, canonicalize: canonicalizeSearchPath, openFileTab, setMarkdownView, setActiveId, handles: editorRefs.current, pending: pendingEditorNavigation.current });
   const openContentHit = useCallback(
-    (path: string, line: number) => {
-      const id = openFileTab(path, true);
-      if (id == null) return;
-      const h = editorRefs.current.get(id);
-      if (h) h.gotoLine(line);
-      else pendingEditorNavigation.current.set(id, { line, focus: true });
+    (path: string, line: number, column: number) => {
+      const spaceId = useSpaces.getState().activeId;
+      if (!spaceId) return;
+      const context = workspaceContextRef.current;
+      const id = openFileTab(path, true, { spaceId });
+      const existing = tabsRef.current.find((tab) => tab.id === id);
+      if (existing?.kind === "editor" && existing.markdownView === "rendered") {
+        setMarkdownView(id, "raw");
+      }
+      const isValid = () => workspaceContextRef.current === context &&
+        activeIdRef.current === id && tabsRef.current.some((tab) =>
+          tab.id === id && tab.kind === "editor" && tab.spaceId === spaceId && tab.path === path,
+        );
+      const navigation = { line, column, focus: true, isValid };
+      const pending = pendingEditorNavigation.current;
+      pending.set(id, navigation);
+      if (isValid()) navigateEditableEditor(existing, editorRefs.current.get(id), navigation, pending);
     },
-    [openFileTab],
+    [openFileTab, setMarkdownView],
   );
 
   const openControlFile = useCallback(
@@ -1346,25 +1515,24 @@ export default function App() {
         spaceId,
         activate: focus,
       });
-      const editor = editorRefs.current.get(id);
-      if (line !== undefined) {
-        if (editor) editor.gotoLine(line, { focus });
-        else pendingEditorNavigation.current.set(id, { line, focus });
-      } else if (focus) {
-        if (editor) editor.focus();
-        else pendingEditorNavigation.current.set(id, { focus: true });
-      }
+      navigateEditableEditor(
+        tabsRef.current.find((tab) => tab.id === id),
+        editorRefs.current.get(id),
+        { line, focus },
+        pendingEditorNavigation.current,
+      );
       return id;
     },
     [openFileTab],
   );
 
   useControlBridge({
-    ready: spacesHydrated && launchCwdResolved,
+    ready: workspaceReady && launchCwdResolved,
     tabsRef,
     activeTabIdRef: activeIdRef,
     activeSpaceIdRef,
     onOpen: openControlFile,
+    onLaunchFiles: openLaunchFiles,
   });
 
   useEffect(() => {
@@ -1386,7 +1554,7 @@ export default function App() {
   useAiLiveBridge({
     setLive,
     activeId,
-    tabs,
+    tabs: spaceTabs,
     explorerRoot,
     launchCwd,
     home,
@@ -1402,7 +1570,7 @@ export default function App() {
           <Suspense fallback={null}>
             <BenchBridge
               tabs={tabs}
-              activeId={activeId}
+              activeId={selectedTabId}
               booted={booted}
               setActiveId={setActiveId}
               newTab={newTab}
@@ -1426,10 +1594,11 @@ export default function App() {
               onNewBlock={openNewBlockTab}
               onNewPrivate={openNewPrivateTab}
               onNewPreview={() => openPreviewTab("")}
-              onNewEditor={() => setNewEditorOpen(true)}
+              onNewEditor={openNewEditor}
               onNewGitGraph={openGitGraphFromContext}
               onLaunchAgents={launchAgentGroup}
               onClose={handleClose}
+              onCloseTabsToLeft={handleCloseTabsToLeft}
               onCloseTabsToRight={handleCloseTabsToRight}
               onCloseOtherTabs={handleCloseOtherTabs}
               onPin={pinTab}
@@ -1499,10 +1668,11 @@ export default function App() {
                           pathDropTarget={terminalPathDropTarget}
                           visible={!sidebarCollapsed}
                         />
-                      ) : (
+                      ) : sidebarView === "source-control" ? (
                         <SourceControlPanel
                           open
                           sourceControl={sourceControl}
+                          activeDiff={activeTab?.kind === "git-diff" ? activeTab : undefined}
                           onOpenDiff={openGitDiffTab}
                           onOpenGitGraph={openGitGraphFromContext}
                           onOpenFile={handleOpenFile}
@@ -1512,12 +1682,24 @@ export default function App() {
                             handleFollowRepositoryContext
                           }
                         />
-                      )}
+                      ) : sidebarView === "search" ? (
+                        <SearchPanel
+                          scope={searchScope}
+                          state={workspaceSearchSidebar.state}
+                          query={workspaceSearchSidebar.query}
+                          onQueryChange={workspaceSearchSidebar.onQueryChange}
+                          onCompositionChange={workspaceSearchSidebar.onCompositionChange}
+                          onRetry={workspaceSearchSidebar.state.retry}
+                          onOpenHit={openSearchHit}
+                          inputRef={workspaceSearchSidebar.inputRef}
+                        />
+                      ) : null}
                     </div>
                     <SidebarRail
                       activeView={sidebarView}
                       onSelectView={persistSidebarView}
                       changedCount={sourceControl.changedCount}
+                      changesTruncated={sourceControl.changesTruncated}
                     />
                   </div>
                 </div>
@@ -1528,7 +1710,7 @@ export default function App() {
                   <div className="terax-pane flex h-full min-h-0 flex-col">
                     <div className="relative min-h-0 flex-1">
                       <WorkspaceSurface
-                        tabs={tabs}
+                        tabs={surfaceTabs}
                         activeId={activeId}
                         activeTab={activeTab}
                         registerTerminalHandle={registerTerminalHandle}
@@ -1536,6 +1718,7 @@ export default function App() {
                         onCwd={handleTerminalCwd}
                         onExit={handleLeafExit}
                         onFocusLeaf={handleFocusLeaf}
+                        onClosePane={closePaneByLeaf}
                         registerEditorHandle={registerEditorHandle}
                         onEditorDirtyChange={handleEditorDirty}
                         onEditorCloseTab={disposeTab}
@@ -1543,10 +1726,28 @@ export default function App() {
                         onPreviewUrlChange={handlePreviewUrl}
                         onAiDiffAccept={(id) => respondToApproval(id, true)}
                         onAiDiffReject={(id) => respondToApproval(id, false)}
+                        gitDiffSourceControl={sourceControl}
+                        onOpenGitDiff={openGitDiffTab}
                         onOpenCommitFile={openCommitFileDiffTab}
                         onGitHistorySearchHandle={setGitHistoryHandle}
                         onSetMarkdownView={setMarkdownView}
                         onSetMarkdownSplit={setMarkdownSplit}
+                      />
+                      {blockedRestoredTerminalIds.has(activeId) && (
+                        <div
+                          role="alert"
+                          className="absolute inset-0 flex items-center justify-center p-6 text-sm text-muted-foreground"
+                        >
+                          Could not authorize a restored terminal directory.
+                          Close this tab or choose a valid workspace directory
+                          before opening a new terminal.
+                        </div>
+                      )}
+                      <WorkspaceEmptyState
+                        booted={booted}
+                        workspaceReady={workspaceReady}
+                        tabCount={spaceTabs.length}
+                        onNew={openNewTab}
                       />
                     </div>
 
@@ -1572,7 +1773,13 @@ export default function App() {
               cwd={activeCwd}
               filePath={activeFilePath}
               home={home}
-              onCd={sendCd}
+              onCd={handleWorkspaceDirectoryChange}
+              onOpenRecentDirectory={
+                recentDirectoriesAvailable
+                  ? (path) => handleWorkspaceDirectoryChange(path, true)
+                  : undefined
+              }
+              onOpenRecentInNewWindow={recentDirectoriesAvailable ? openRecentInNewWindow : undefined}
               onWorkspaceChange={handleWorkspaceChange}
               onOpenMini={openMini}
               onOpenAi={togglePanelAndFocus}
@@ -1610,34 +1817,25 @@ export default function App() {
           {hasComposer && miniPresence.mounted ? (
             <AiMiniWindow state={miniPresence.state} />
           ) : null}
-          {askPresence.mounted ? (
-            <SelectionAskAi
-              state={askPresence.state}
-              x={askPopup?.x ?? 0}
-              y={askPopup?.y ?? 0}
-              onAsk={onAskFromSelection}
-              onDismiss={() => setAskPopup(null)}
-            />
-          ) : null}
-
-          {switcherState && (
+          {switcherState && spaceTabs.length > 0 && (
             <TabSwitcherHud tabs={spaceTabs} state={switcherState} />
           )}
 
+          <SearchDiagnostics state={workspaceSearchSidebar.state} />
           <CommandPalette
             open={commandPaletteOpen}
             onOpenChange={setCommandPaletteOpen}
             initialMode={paletteInitialMode}
             commandItems={commandPaletteItems}
-            workspaceRoot={explorerRoot}
-            onOpenContentHit={openContentHit}
+            searchScope={searchScope}
+            onOpenContentHit={openSearchHit}
             insertCommand={insertHistoryCommand}
           />
 
           <NewEditorDialog
             open={newEditorOpen}
             onOpenChange={setNewEditorOpen}
-            rootPath={explorerRoot ?? home}
+            rootPath={workspaceReady ? explorerRoot : null}
             onCreated={(path) => openFileTab(path)}
           />
 
@@ -1668,4 +1866,62 @@ export default function App() {
   );
 
   return <AiComposerProvider>{shell}</AiComposerProvider>;
+}
+
+type OwnedSearchHandle<T> = { ownerId: number; handle: T };
+
+export function resolveSearchTarget(
+  activeId: number,
+  activeLeafId: number | null,
+  terminal: OwnedSearchHandle<TerminalSearchController> | null,
+  editor: OwnedSearchHandle<EditorPaneHandle> | null,
+  history: GitHistorySearchHandle | null,
+  terminalRefs: { current: ReadonlyMap<number, Pick<TerminalPaneHandle, "focus">> },
+): SearchTarget {
+  // The previous render's handle is still in state until the effect refreshes it.
+  if (activeLeafId !== null && terminal?.ownerId === activeLeafId) {
+    return {
+      kind: "terminal",
+      addon: terminal.handle,
+      focus: () => terminalRefs.current.get(activeLeafId)?.focus(),
+    };
+  }
+  if (editor?.ownerId === activeId) {
+    return { kind: "editor", handle: editor.handle, focus: () => editor.handle.focus() };
+  }
+  return history ? { kind: "git-history", handle: history, focus: () => {} } : null;
+}
+
+export function useOpenNewTab(
+  workspaceReady: boolean,
+  newTab: (cwd?: string) => void,
+  inheritedCwdForNewTab: () => string | undefined,
+) {
+  return useCallback(() => {
+    if (!workspaceReady) return;
+    newTab(inheritedCwdForNewTab());
+  }, [workspaceReady, newTab, inheritedCwdForNewTab]);
+}
+
+export function WorkspaceEmptyState({
+  booted,
+  workspaceReady,
+  tabCount,
+  onNew,
+}: {
+  booted: boolean;
+  workspaceReady: boolean;
+  tabCount: number;
+  onNew: () => void;
+}) {
+  const { t } = useI18n();
+  if (!booted || !workspaceReady || tabCount !== 0) return null;
+  return (
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6">
+      <p className="text-sm text-muted-foreground">{t("workspace.empty")}</p>
+      <button type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={onNew}>
+        {t("workspace.newTerminal")}
+      </button>
+    </div>
+  );
 }

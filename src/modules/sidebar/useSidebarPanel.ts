@@ -2,6 +2,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -44,7 +45,7 @@ function readSidebarWidth(): number {
 function readSidebarView(): SidebarViewId {
   try {
     const stored = window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
-    if (stored === "explorer" || stored === "source-control") return stored;
+    if (stored === "explorer" || stored === "source-control" || stored === "search") return stored;
   } catch {
     // ignore
   }
@@ -62,6 +63,7 @@ function readSidebarCollapsed(): boolean {
 type FocusableExplorer = {
   focus: () => void;
   isFocused: () => boolean;
+  focusSearch?: () => void;
 };
 
 export function useSidebarPanel(
@@ -71,6 +73,7 @@ export function useSidebarPanel(
   const sidebarWidthRef = useRef(readSidebarWidth());
   const sidebarWidthWriteTimerRef = useRef(0);
   const explorerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const explorerSearchPending = useRef(false);
   const [sidebarView, setSidebarViewState] =
     useState<SidebarViewId>(readSidebarView);
   const [initialSidebarCollapsed] = useState(readSidebarCollapsed);
@@ -139,6 +142,21 @@ export function useSidebarPanel(
     },
     [persistSidebarView, sidebarView],
   );
+
+  const openExplorerSearch = useCallback(() => {
+    explorerSearchPending.current = true;
+    openSidebarView("explorer");
+    if (sidebarView === "explorer" && !sidebarCollapsed && explorerRef.current?.focusSearch) {
+      explorerRef.current.focusSearch();
+      explorerSearchPending.current = false;
+    }
+  }, [openSidebarView, sidebarView, sidebarCollapsed, explorerRef]);
+  useLayoutEffect(() => {
+    if (sidebarView === "explorer" && !sidebarCollapsed && explorerSearchPending.current && explorerRef.current?.focusSearch) {
+      explorerRef.current.focusSearch();
+      explorerSearchPending.current = false;
+    }
+  }, [sidebarView, sidebarCollapsed, explorerRef]);
 
   const persistSidebarWidth = useCallback(
     (next: number, isUserInteraction: boolean) => {
@@ -210,6 +228,8 @@ export function useSidebarPanel(
     toggleSidebar,
     cycleSidebarView,
     openSidebarView,
+    openExplorerSearch,
+    explorerSearchShortcut: sidebarView !== "explorer" || sidebarCollapsed ? { "explorer.search": openExplorerSearch } : {},
     persistSidebarWidth,
     toggleExplorerFocus,
   };

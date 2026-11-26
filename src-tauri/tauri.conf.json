@@ -4,9 +4,9 @@
   "version": "0.9.0",
   "identifier": "app.crynta.terax",
   "build": {
-    "beforeDevCommand": "pnpm build:cli:dev && pnpm dev",
+    "beforeDevCommand": "pnpm build:cli:dev && pnpm build:mermaid:dev && pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build:cli && pnpm build",
+    "beforeBuildCommand": "pnpm build:cli && pnpm build:mermaid && pnpm build",
     "frontendDist": "../dist",
     "removeUnusedCommands": true
   },
@@ -36,7 +36,8 @@
   "bundle": {
     "active": true,
     "externalBin": [
-      "binaries/terax-cli"
+      "binaries/terax-cli",
+      "binaries/terax-mermaid-renderer"
     ],
     "resources": {
       "../packages/ghostty-core/LICENSE": "licenses/terminal/ghostty-web.txt",

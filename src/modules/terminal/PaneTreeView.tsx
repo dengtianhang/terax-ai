@@ -3,6 +3,9 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { useI18n } from "@/lib/i18n/useI18n";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
 import { Fragment, useCallback, useEffect, useRef } from "react";
 import { useTerminalDropStore } from "./lib/dropStore";
@@ -26,27 +29,47 @@ type Props = {
   activeLeafId: number;
   blocks: boolean;
   onFocusLeaf: (leafId: number) => void;
+  onClosePane: (leafId: number) => void;
+  canClosePane: boolean;
   getBundle: (leafId: number) => LeafBundle;
 };
 
 export function PaneTreeView(props: Props) {
+  const { t } = useI18n();
   const { node } = props;
   if (node.kind === "leaf") {
-    const { tabVisible, activeLeafId, blocks, onFocusLeaf, getBundle } = props;
+    const {
+      tabVisible,
+      activeLeafId,
+      blocks,
+      onFocusLeaf,
+      onClosePane,
+      canClosePane,
+      getBundle,
+    } = props;
     const focused = node.id === activeLeafId;
     const b = getBundle(node.id);
     return (
       <div
-        onMouseDownCapture={() => {
-          if (!focused) onFocusLeaf(node.id);
+        onMouseDownCapture={(event) => {
+          if (
+            !(event.target as HTMLElement).closest("[data-pane-close]") &&
+            !focused
+          ) {
+            onFocusLeaf(node.id);
+          }
         }}
-        // Catches focus from Tab, programmatic focus, or any path that
-        // skips mousedown — keeps activeLeafId in sync with DOM focus.
-        onFocus={() => {
-          if (!focused) onFocusLeaf(node.id);
+        // 关闭入口不切换活动 pane，终端内容的焦点仍同步到 activeLeafId。
+        onFocus={(event) => {
+          if (
+            !(event.target as HTMLElement).closest("[data-pane-close]") &&
+            !focused
+          ) {
+            onFocusLeaf(node.id);
+          }
         }}
         data-pane-leaf={node.id}
-        className="relative h-full w-full"
+        className="group relative h-full w-full"
       >
         <TerminalPane
           leafId={node.id}
@@ -60,6 +83,27 @@ export function PaneTreeView(props: Props) {
           onExit={b.onExit}
         />
         <DropOverlay leafId={node.id} />
+        {canClosePane && (
+          <button
+            type="button"
+            data-pane-close=""
+            aria-label={t("terminal.closePane")}
+            title={t("terminal.closePane")}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+            onKeyUp={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClosePane(node.id);
+            }}
+            className="absolute right-2 top-2 z-30 flex size-5 items-center justify-center rounded-full border border-foreground/15 bg-background text-muted-foreground opacity-0 shadow-sm transition-opacity duration-150 hover:border-destructive/35 hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/30"
+          >
+            <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={1.9} />
+          </button>
+        )}
       </div>
     );
   }

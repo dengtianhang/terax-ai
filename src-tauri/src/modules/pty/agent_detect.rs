@@ -32,6 +32,13 @@ enum State {
 enum Status {
     Working,
     Waiting,
+    Idle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeminiApproval {
+    AwaitingTitle,
+    Visible,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -39,6 +46,7 @@ pub enum Transition {
     Started { agent: String },
     Working,
     Attention,
+    Idle,
     Finished,
     Exited,
 }
@@ -58,6 +66,11 @@ impl Transition {
             }
             Transition::Working => AgentSignal { id, kind: "working", agent: None },
             Transition::Attention => AgentSignal { id, kind: "attention", agent: None },
+            Transition::Idle => AgentSignal {
+                id,
+                kind: "idle",
+                agent: None,
+            },
             Transition::Finished => AgentSignal { id, kind: "finished", agent: None },
             Transition::Exited => AgentSignal { id, kind: "exited", agent: None },
         }
@@ -70,6 +83,7 @@ pub struct AgentDetector {
     osc: Vec<u8>,
     armed: bool,
     status: Status,
+    gemini_approval: Option<GeminiApproval>,
     /// When generic attention was last emitted; consulted only while armed.
     last_attention: Option<Instant>,
     clock: fn() -> Instant,
@@ -91,14 +105,14 @@ impl AgentDetector {
             osc: Vec::new(),
             armed: false,
             status: Status::Working,
+            gemini_approval: None,
             last_attention: None,
             clock,
         }
     }
 
-    /// Feed a chunk of raw PTY output. Transitions come only from OSC sequences
-    /// (`133` prompt boundaries, our `777` hook marker), never from raw output,
-    /// so a TUI agent that repaints continuously never flaps working/waiting.
+    /// Feed a chunk of raw PTY output. Transitions come from OSC prompt
+    /// boundaries, hook markers, and Gemini's structured approval titles.
     pub fn process<F: FnMut(Transition)>(&mut self, input: &[u8], mut emit: F) {
         let mut i = 0;
         while i < input.len() {
@@ -182,6 +196,7 @@ impl AgentDetector {
     fn disarm(&mut self) {
         self.armed = false;
         self.status = Status::Working;
+        self.gemini_approval = None;
         self.last_attention = None;
     }
 
@@ -196,11 +211,33 @@ impl AgentDetector {
             None => (&body[..], &body[0..0]),
         };
         match ps {
+            b"0" => self.handle_gemini_title(pt, emit),
             b"133" => self.handle_osc133(pt, emit),
             // OSC 9;4 is taskbar progress, not a notification.
             b"9" if !pt.starts_with(b"4;") && pt != b"4" => self.generic_attention(emit),
             b"777" => self.handle_osc777(pt, emit),
             _ => {}
+        }
+    }
+
+    fn handle_gemini_title<F: FnMut(Transition)>(&mut self, title: &[u8], emit: &mut F) {
+        let Some(approval) = self.gemini_approval else {
+            return;
+        };
+        // Esc can leave the confirmation UI without firing Gemini's AfterAgent hook.
+        if title.starts_with("✋  Action Required (".as_bytes()) {
+            self.gemini_approval = Some(GeminiApproval::Visible);
+        } else if title.starts_with("◇  Ready (".as_bytes()) {
+            self.gemini_approval = None;
+            if approval == GeminiApproval::Visible {
+                self.status = Status::Idle;
+                self.last_attention = None;
+                emit(Transition::Idle);
+            }
+        } else if title.starts_with("✦  ".as_bytes())
+            || title.starts_with("⏲  Working… (".as_bytes())
+        {
+            self.gemini_approval = Some(GeminiApproval::AwaitingTitle);
         }
     }
 
@@ -222,16 +259,24 @@ impl AgentDetector {
             // Self-arms when no shell preexec fired (bash, Windows, tmux).
             match event {
                 b"working" => {
+                    self.gemini_approval = None;
                     self.ensure_armed(agent, emit);
                     self.set_working(emit);
                 }
                 b"attention" => {
                     self.ensure_armed(agent, emit);
+                    if agent == "gemini" {
+                        self.gemini_approval
+                            .get_or_insert(GeminiApproval::AwaitingTitle);
+                    } else {
+                        self.gemini_approval = None;
+                    }
                     self.status = Status::Waiting;
                     self.note_attention();
                     emit(Transition::Attention);
                 }
                 b"finished" => {
+                    self.gemini_approval = None;
                     self.ensure_armed(agent, emit);
                     self.status = Status::Waiting;
                     self.note_attention();
@@ -458,6 +503,59 @@ mod tests {
         assert_eq!(run(&mut d, &osc("777;notify;Terax;gemini;attention")), vec![Transition::Attention]);
         assert_eq!(run(&mut d, &osc("777;notify;Terax;gemini;working")), vec![Transition::Working]);
         assert_eq!(run(&mut d, &osc("777;notify;Terax;gemini;finished")), vec![Transition::Finished]);
+    }
+
+    #[test]
+    fn gemini_cancel_returns_to_idle_and_accepts_the_next_prompt() {
+        let mut d = AgentDetector::new();
+        run(&mut d, &osc("777;notify;Terax;gemini;working"));
+        run(&mut d, &osc("777;notify;Terax;gemini;attention"));
+        assert!(run(&mut d, &osc("0;✋  Action Required (profile)   ")).is_empty());
+        run(&mut d, &osc("777;notify;Terax;gemini;attention"));
+        assert!(run(&mut d, b"Request cancelled.").is_empty());
+
+        let ready = "\x1b]0;◇  Ready (profile)   \x07".as_bytes();
+        assert!(run(&mut d, &ready[..5]).is_empty());
+        let emitted: Vec<_> = run(&mut d, &ready[5..])
+            .into_iter()
+            .map(|transition| transition.into_signal(1).kind)
+            .collect();
+        assert_eq!(emitted, ["idle"]);
+        assert!(run(&mut d, ready).is_empty());
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;gemini;working")),
+            vec![Transition::Working]
+        );
+    }
+
+    #[test]
+    fn gemini_approval_keeps_its_normal_finish() {
+        let mut d = AgentDetector::new();
+        run(&mut d, &osc("777;notify;Terax;gemini;attention"));
+        run(&mut d, &osc("0;✋  Action Required (profile)"));
+        assert!(run(&mut d, &osc("0;✦  Working… (profile)")).is_empty());
+        assert!(run(&mut d, &osc("0;◇  Ready (profile)")).is_empty());
+
+        run(&mut d, &osc("777;notify;Terax;gemini;attention"));
+        run(&mut d, &osc("0;✋  Action Required (profile)"));
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;gemini;finished")),
+            vec![Transition::Finished]
+        );
+        assert!(run(&mut d, &osc("0;◇  Ready (profile)")).is_empty());
+    }
+
+    #[test]
+    fn ready_title_requires_a_visible_gemini_approval() {
+        let mut d = AgentDetector::new();
+        run(&mut d, &osc("777;notify;Terax;codex;attention"));
+        run(&mut d, &osc("0;✋  Action Required (profile)"));
+        assert!(run(&mut d, &osc("0;◇  Ready (profile)")).is_empty());
+
+        run(&mut d, &osc("133;D"));
+        run(&mut d, &osc("777;notify;Terax;gemini;attention"));
+        assert!(run(&mut d, "◇  Ready (profile)".as_bytes()).is_empty());
+        assert!(run(&mut d, &osc("0;◇  Ready (profile)")).is_empty());
     }
 
     thread_local! {

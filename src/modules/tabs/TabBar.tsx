@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -28,6 +29,7 @@ import {
   useAgentActivityStore,
 } from "@/modules/terminal";
 import {
+  ArrowLeft01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
   CancelCircleIcon,
@@ -44,6 +46,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
+  type SyntheticEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -51,10 +54,31 @@ import {
   useState,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { toast } from "sonner";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { performTabFileAction, resolveTabFileTarget, tabFileRevealLabel, type TabFileTarget } from "./lib/tabFileActions";
 import { selectTabAgentStatus } from "./lib/tabAgentStatus";
 import { labelFor } from "./lib/tabLabel";
 import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";
+import { useTabOverflow } from "./lib/useTabOverflow";
 import { NewTabMenu } from "./NewTabMenu";
+
+const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
+function fileOwnerEnv(spaceId: string) {
+  const state = useSpaces.getState();
+  return state.hydrated && !state.failedRootSpaceIds.has(spaceId)
+    ? state.spaces.find((space) => space.id === spaceId)?.env ?? null
+    : null;
+}
+
+function sameFileTarget(a: TabFileTarget, b: TabFileTarget | null) {
+  return b !== null && a.tabId === b.tabId && a.spaceId === b.spaceId &&
+    a.logicalPath === b.logicalPath && a.env?.kind === b.env?.kind &&
+    (a.env?.kind !== "wsl" || (b.env?.kind === "wsl" && a.env.distro === b.env.distro));
+}
+
+type FileMenu = { target: TabFileTarget; revealError?: string };
 
 type Props = {
   tabs: Tab[];
@@ -68,6 +92,8 @@ type Props = {
   onNewGitGraph: () => void;
   onLaunchAgents: (request: AgentLaunchRequest) => void;
   onClose: (id: number) => void;
+  /** Chrome-style: close every tab to the left of the given tab. */
+  onCloseTabsToLeft: (id: number) => void;
   /** Chrome-style: close every tab to the right of the given tab. */
   onCloseTabsToRight: (id: number) => void;
   /** Chrome-style: close every tab except the given tab. */
@@ -94,6 +120,7 @@ export function TabBar({
   onNewGitGraph,
   onLaunchAgents,
   onClose,
+  onCloseTabsToLeft,
   onCloseTabsToRight,
   onCloseOtherTabs,
   onPin,
@@ -102,12 +129,36 @@ export function TabBar({
   onOverrideLanguage,
   compact,
 }: Props) {
+  const frameRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const { overflow, canScrollLeft, canScrollRight, scroll } = useTabOverflow(
+    frameRef, scrollRef, listRef, tabs, compact,
+  );
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
+  const [fileMenu, setFileMenu] = useState<FileMenu | null>(null);
+  useSpaces(useShallow((state) => [state.spaces, state.hydrated, state.failedRootSpaceIds]));
+
+  const runFileAction = async (action: "copy-name" | "copy-path" | "reveal", menu: FileMenu, tab: Tab) => {
+    try {
+      if (!menu.target.env || !sameFileTarget(menu.target, resolveTabFileTarget(tab, fileOwnerEnv(tab.spaceId)))) {
+        throw new Error("The file's space environment is unavailable or has changed");
+      }
+      if (action === "reveal" && menu.revealError) throw new Error(menu.revealError);
+      await performTabFileAction(action, menu.target);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(reason);
+      if (action === "reveal") {
+        setFileMenu((current) => current === menu && sameFileTarget(menu.target, resolveTabFileTarget(tab, fileOwnerEnv(tab.spaceId)))
+          ? { ...current, revealError: reason }
+          : current);
+      }
+    }
+  };
   const drag = useRef<{
     pointerId: number;
     startX: number;
@@ -208,12 +259,27 @@ export function TabBar({
   }, [activeId]);
 
   return (
-    <div
-      ref={scrollRef}
-      data-tauri-drag-region
-      className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      <div className="flex w-max items-center gap-0.5">
+    <div className="flex min-w-0 shrink items-center" data-tauri-drag-region>
+      <div ref={frameRef} className="flex min-w-0 flex-1 items-center" data-tauri-drag-region>
+        {overflow && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
+            aria-label="Scroll tabs left"
+            disabled={!canScrollLeft}
+            onPointerDown={stopPropagation}
+            onPointerUp={stopPropagation}
+            onClick={(event) => { event.stopPropagation(); scroll(-1); }}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={14} strokeWidth={1.75} />
+          </Button>
+        )}
+        <div
+          ref={scrollRef}
+          data-tauri-drag-region
+          className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
         <Tabs
           value={String(activeId)}
           onValueChange={(v) => onSelect(Number(v))}
@@ -505,15 +571,49 @@ export function TabBar({
                 </TabsTrigger>
               );
 
-              const hasTabsToRight = i < tabs.length - 1;
+              const hasTabsToLeft = tabs
+                .slice(0, i)
+                .some((tab) => tab.spaceId === t.spaceId);
+              const hasTabsToRight = tabs
+                .slice(i + 1)
+                .some((tab) => tab.spaceId === t.spaceId);
+              const menu = fileMenu?.target.tabId === t.id ? fileMenu : null;
+              const environmentReason = menu && (!menu.target.env || !sameFileTarget(menu.target, resolveTabFileTarget(t, fileOwnerEnv(t.spaceId))))
+                ? "The file's space environment is unavailable or has changed"
+                : undefined;
+              const revealReason = environmentReason ?? menu?.revealError ??
+                (menu?.target.env?.kind === "wsl" ? "WSL host mapping is unavailable" : undefined);
 
               const tabNode = (
-                <ContextMenu>
+                <ContextMenu onOpenChange={(open) => {
+                  if (!open) return;
+                  const target = resolveTabFileTarget(t, fileOwnerEnv(t.spaceId));
+                  setFileMenu((current) => target ? { target, revealError: current && sameFileTarget(current.target, target) ? current.revealError : undefined } : null);
+                }}>
                   <ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
                   <ContextMenuContent
                     className="min-w-32 p-1"
                     onCloseAutoFocus={(e) => e.preventDefault()}
+                    onPointerDown={stopPropagation}
+                    onPointerUp={stopPropagation}
+                    onClick={stopPropagation}
                   >
+                    {menu && (
+                      <>
+                        <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-name", menu, t); }}>
+                          Copy File Name
+                        </ContextMenuItem>
+                        <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-path", menu, t); }}>
+                          Copy File Path
+                        </ContextMenuItem>
+                        {environmentReason && <p className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{environmentReason}</p>}
+                        <ContextMenuItem disabled={!!revealReason} onSelect={() => { void runFileAction("reveal", menu, t); }}>
+                          {tabFileRevealLabel()}
+                        </ContextMenuItem>
+                        {revealReason && <p className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{revealReason}</p>}
+                        <ContextMenuSeparator />
+                      </>
+                    )}
                     {t.kind === "terminal" && (
                       <>
                         <ContextMenuItem
@@ -545,6 +645,18 @@ export function TabBar({
                         )}
                       </>
                     )}
+                    <ContextMenuItem
+                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                      disabled={!hasTabsToLeft}
+                      onSelect={() => onCloseTabsToLeft(t.id)}
+                    >
+                      <HugeiconsIcon
+                        icon={ArrowLeft01Icon}
+                        size={13}
+                        strokeWidth={1.75}
+                      />
+                      <span className="flex-1">Close tabs to the left</span>
+                    </ContextMenuItem>
                     <ContextMenuItem
                       className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
                       disabled={!hasTabsToRight}
@@ -585,6 +697,28 @@ export function TabBar({
             })}
           </TabsList>
         </Tabs>
+        </div>
+        {overflow && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
+            aria-label="Scroll tabs right"
+            disabled={!canScrollRight}
+            onPointerDown={stopPropagation}
+            onPointerUp={stopPropagation}
+            onClick={(event) => { event.stopPropagation(); scroll(1); }}
+          >
+            <HugeiconsIcon icon={ArrowRight01Icon} size={14} strokeWidth={1.75} />
+          </Button>
+        )}
+      </div>
+      <div
+        className="flex shrink-0 items-center"
+        onPointerDown={stopPropagation}
+        onPointerUp={stopPropagation}
+        onClick={stopPropagation}
+      >
         <NewTabMenu
           onNew={onNew}
           onNewBlock={onNewBlock}

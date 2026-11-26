@@ -1,4 +1,5 @@
 import { DEFAULT_SPACE_ID, type Tab } from "@/modules/tabs/lib/useTabs";
+import { currentWorkspaceEnv } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -38,6 +39,7 @@ type UseControlBridgeOptions = {
   activeTabIdRef: RefObject<number>;
   activeSpaceIdRef: RefObject<string | null>;
   onOpen: (request: OpenRequest & { spaceId: string }) => number | null;
+  onLaunchFiles?: (paths: string[]) => void;
 };
 
 class RequestError extends Error {
@@ -102,6 +104,7 @@ export function useControlBridge({
   activeTabIdRef,
   activeSpaceIdRef,
   onOpen,
+  onLaunchFiles,
 }: UseControlBridgeOptions): void {
   useEffect(() => {
     if (!ready) return;
@@ -110,6 +113,19 @@ export function useControlBridge({
 
     const handleRequest = async (request: ControlRequest) => {
       try {
+        if (request.method === "launch_files") {
+          const paths = request.params;
+          if (!onLaunchFiles || currentWorkspaceEnv().kind !== "local" ||
+              !Array.isArray(paths) || paths.length === 0 ||
+              !paths.every((path): path is string => typeof path === "string")) {
+            throw new RequestError("open_failed", "This workspace cannot open the launch files");
+          }
+          onLaunchFiles(paths);
+          await respond(request.id, { ok: true });
+          const window = getCurrentWindow();
+          await window.show().then(() => window.setFocus()).catch(() => {});
+          return;
+        }
         const context = resolveControlContext(
           tabsRef.current ?? [],
           activeTabIdRef.current ?? 0,
@@ -195,5 +211,5 @@ export function useControlBridge({
         console.error("[terax] control bridge cleanup failed:", error);
       });
     };
-  }, [ready, tabsRef, activeTabIdRef, activeSpaceIdRef, onOpen]);
+  }, [ready, tabsRef, activeTabIdRef, activeSpaceIdRef, onOpen, onLaunchFiles]);
 }

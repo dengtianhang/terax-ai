@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
 use crate::modules::git::process::{
-    ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
+    ensure_git_available, ensure_success, git_show_blob, git_show_text, git_stdout_line_opt, git_stdout_lines,
     read_text_file, run_git, run_git_capped,
 };
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitLogEntry, GitOutput, GitPanelSnapshot,
-    GitPushResult, GitRepoInfo, GitRepositoriesSnapshot, GitRepositorySnapshot, GitStatusSnapshot,
-    TextSource, DEFAULT_TIMEOUT_SECS, NETWORK_TIMEOUT_SECS,
+    GitPushResult, GitRepoInfo, GitRepositoriesSnapshot, GitRepositorySnapshot, GitRestoreDiffChunk,
+    GitStatusSnapshot, TextSource, DEFAULT_TIMEOUT_SECS, MAX_FILE_BYTES, NETWORK_TIMEOUT_SECS,
 };
 use crate::modules::git::untracked;
 use crate::modules::git::utils::{
@@ -373,6 +373,38 @@ pub fn diff_content(
         fallback_patch: patch.diff_text,
         truncated: patch.truncated,
     })
+}
+
+pub fn restore_diff_chunk(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    change: &GitRestoreDiffChunk,
+    workspace: &WorkspaceEnv,
+) -> Result<String> {
+    if [&change.expected_index, &change.expected_worktree, &change.content]
+        .iter()
+        .any(|text| text.len() as u64 > MAX_FILE_BYTES || text.contains('\0'))
+    {
+        return Err(GitError::command("restore change", "Expected a small text diff"));
+    }
+    let root = authorized_repo_root(registry, repo_root, workspace)?;
+    ensure_git_available(&root.workspace)?;
+    let target = resolve_within_repo(&root.local_path, &change.path)?;
+    let relative = pathspec(&root.local_path, &target);
+    // A symlink or redirected parent is not the tracked path shown in this diff.
+    if relative != change.path {
+        return Err(GitError::InvalidPath(change.path.clone()));
+    }
+    let index = git_show_blob(&root.workspace, &root.git_path, &format!(":{relative}"))?;
+    if index.exit_code != Some(0) || index.truncated || index.stdout != change.expected_index.as_bytes() {
+        return Err(GitError::command("restore change", "Index changed. Reload the diff."));
+    }
+    crate::modules::fs::file::write_atomic(
+        &target,
+        change.content.as_bytes(),
+        Some(change.expected_worktree.as_bytes()),
+    )?;
+    Ok(crate::modules::fs::to_canon(&target))
 }
 
 pub fn stage(

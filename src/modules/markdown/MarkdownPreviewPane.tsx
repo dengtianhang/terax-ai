@@ -16,6 +16,7 @@ import {
   watchRemove,
 } from "@/modules/explorer/lib/watch";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { ComponentProps } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { createMathPlugin } from "@streamdown/math";
@@ -36,6 +37,7 @@ import {
   type MarkdownBlock,
 } from "./markdownCompatibility";
 import { remarkTyporaExtensions } from "./markdown-extensions";
+import type { MarkdownBufferState } from "./markdownSplitState";
 import { MarkdownViewToggle } from "./MarkdownViewToggle";
 
 type ReadResult =
@@ -54,9 +56,11 @@ type Props = {
   path: string;
   visible: boolean;
   content?: string;
+  buffer?: MarkdownBufferState;
   onSetView: (mode: "rendered" | "raw" | "split") => void;
   showViewToggle?: boolean;
   showSplit?: boolean;
+  onScrollElement?: (element: HTMLElement | null) => void;
 };
 
 type ImageDiagnostic = {
@@ -336,11 +340,19 @@ export function MarkdownPreviewPane({
   path,
   visible,
   content,
+  buffer,
   onSetView,
   showViewToggle = true,
   showSplit = false,
+  onScrollElement,
 }: Props) {
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
+  const [diskStatus, setStatus] = useState<Status>({ kind: "loading" });
+  const connected = buffer !== undefined;
+  const status: Status = buffer
+    ? { ...buffer, kind: buffer.status } as Status
+    : content !== undefined
+      ? { kind: "ready", content }
+      : diskStatus;
   const [renderedBlocks, setRenderedBlocks] = useState<MarkdownBlock[]>([]);
   const [imageDiagnostics, setImageDiagnostics] = useState<ImageDiagnostic[]>(
     [],
@@ -359,36 +371,46 @@ export function MarkdownPreviewPane({
     });
   }, []);
 
-  const reload = useCallback(() => {
-    if (content !== undefined) return;
-    let cancelled = false;
-    invoke<ReadResult>("fs_read_file", {
-      path,
-      workspace: currentWorkspaceEnv(),
-    })
-      .then((res) => {
-        if (cancelled) return;
-        if (res.kind === "text") setStatus({ kind: "ready", content: res.content });
-        else if (res.kind === "binary") setStatus({ kind: "binary" });
-        else setStatus({ kind: "toolarge", size: res.size, limit: res.limit });
-      })
-      .catch((error) => {
-        if (!cancelled) setStatus({ kind: "error", message: String(error) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [content, path]);
-
-  useEffect(() => reload(), [reload]);
-
   useEffect(() => {
-    if (content !== undefined) return;
+    if (connected || content !== undefined) return;
+    let alive = true;
+    let readInFlight = false;
+    let readPending = false;
+    const reload = () => {
+      if (!alive) return;
+      if (readInFlight) {
+        readPending = true;
+        return;
+      }
+      readInFlight = true;
+      void invoke<ReadResult>("fs_read_file", {
+        path,
+        workspace: currentWorkspaceEnv(),
+      })
+        .then((res) => {
+          if (!alive) return;
+          if (res.kind === "text") setStatus({ kind: "ready", content: res.content });
+          else if (res.kind === "binary") setStatus({ kind: "binary" });
+          else setStatus({ kind: "toolarge", size: res.size, limit: res.limit });
+        })
+        .catch((error) => {
+          if (alive) setStatus({ kind: "error", message: String(error) });
+        })
+        .finally(() => {
+          readInFlight = false;
+          if (alive && readPending) {
+            readPending = false;
+            reload();
+          }
+        });
+    };
+    setStatus({ kind: "loading" });
+    reload();
     const directory = parentDir(path);
     const normalizedPath = path.replace(/\\/g, "/").toLowerCase();
     watchAdd([directory], [path]);
-    let alive = true;
     let unlisten: (() => void) | undefined;
+    let unlistenFileWritten: (() => void) | undefined;
     void listenFsChanged((paths) => {
       if (
         alive &&
@@ -403,14 +425,28 @@ export function MarkdownPreviewPane({
       if (alive) unlisten = cleanup;
       else cleanup();
     });
+    void getCurrentWebviewWindow()
+      .listen<{ path: string; source?: string }>("fs:file-written", (event) => {
+        if (
+          alive &&
+          event.payload.path.replace(/\\/g, "/").toLowerCase() === normalizedPath
+        ) {
+          reload();
+        }
+      })
+      .then((cleanup) => {
+        if (alive) unlistenFileWritten = cleanup;
+        else cleanup();
+      });
     return () => {
       alive = false;
       unlisten?.();
+      unlistenFileWritten?.();
       watchRemove([directory], [path]);
     };
-  }, [content, path, reload]);
+  }, [connected, content, path]);
 
-  const previewContent = content ?? (status.kind === "ready" ? status.content : undefined);
+  const previewContent = status.kind === "ready" ? status.content : undefined;
   useEffect(() => {
     if (previewContent === undefined) {
       setRenderedBlocks([]);
@@ -476,9 +512,9 @@ export function MarkdownPreviewPane({
           </div>
         </details>
       )}
-      <div className="flex-1 overflow-auto" data-markdown-preview-scroll>
+      <div ref={onScrollElement} className="flex-1 overflow-auto" data-markdown-preview-scroll>
         <div className="px-8 py-6">
-          {status.kind === "loading" && renderedBlocks.length === 0 && (
+          {status.kind === "loading" && (
             <p className="text-[12px] text-muted-foreground">Loading…</p>
           )}
           {status.kind === "error" && (
@@ -496,11 +532,12 @@ export function MarkdownPreviewPane({
               File is {status.size} bytes; limit {status.limit}.
             </p>
           )}
-          {renderedBlocks.map((block, index) => (
+          {status.kind === "ready" && renderedBlocks.map((block, index) => (
             block.kind === "mermaid" ? (
               <MarkdownMermaid key={`mermaid-${index}`} code={block.code} />
             ) : (
             <Streamdown
+              key={`markdown-${index}`}
               className="select-text [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-8 [&_h1]:mb-4 [&_h1]:border-b [&_h1]:border-border [&_h1]:pb-2 [&_h1]:text-3xl [&_h1]:font-bold [&_h2]:mt-7 [&_h2]:mb-3 [&_h2]:text-2xl [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:text-xl [&_h3]:font-semibold [&_h4]:mt-5 [&_h4]:mb-2 [&_h4]:text-lg [&_h4]:font-semibold [&_h5]:mt-4 [&_h5]:mb-2 [&_h5]:text-base [&_h5]:font-semibold [&_h6]:mt-4 [&_h6]:mb-2 [&_h6]:text-sm [&_h6]:font-semibold [&_p]:my-3 [&_hr]:my-6 [&_hr]:border-border [&_blockquote]:my-4 [&_blockquote]:border-l-4 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_ul]:my-3 [&_ol]:my-3 [&_li]:my-1 [&_input[type=checkbox]]:mr-2 [&_input[type=checkbox]]:accent-primary"
               components={
                 {

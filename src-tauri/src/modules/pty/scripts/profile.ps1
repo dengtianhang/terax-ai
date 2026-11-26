@@ -16,6 +16,7 @@ try {
     [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     $global:OutputEncoding    = [System.Text.UTF8Encoding]::new($false)
+    if ($PSStyle) { $PSStyle.OutputRendering = 'Ansi' }
 } catch {}
 
 if (Test-Path Function:prompt) {
@@ -46,6 +47,11 @@ function global:__terax_urlencode {
 function global:__terax_install_readline {
     if ($global:__terax_readline_done) { return }
     if (-not (Test-Path Function:PSConsoleHostReadLine)) { return }
+    try {
+        Set-PSReadLineOption -PredictionSource History -ErrorAction Stop
+        Set-PSReadLineOption -PredictionViewStyle InlineView -ErrorAction Stop
+        Set-PSReadLineKeyHandler -Key Tab -Function AcceptSuggestion -ErrorAction Stop
+    } catch {}
     $global:__terax_readline_done = $true
     # global: is required -- a plain Function: copy made inside a function
     # lands in its local scope and vanishes when it returns, leaving the

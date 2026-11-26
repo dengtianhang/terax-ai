@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use std::{fs, io::{Read, Write}};
 
@@ -15,6 +16,7 @@ const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
 const FORCE_MAX_READ_BYTES: u64 = 50 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+static FILE_REPLACE: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -97,7 +99,7 @@ fn read_binary_reader<R: Read>(reader: R) -> Result<Vec<u8>, String> {
 }
 
 fn read_binary_sync(p: &Path) -> Result<Vec<u8>, String> {
-    let file = fs::File::open(p).map_err(|e| e.to_string())?;
+    let file = retry_sharing_violation(|| fs::File::open(p)).map_err(|e| e.to_string())?;
     read_binary_reader(file)
 }
 fn read_binary_authorized_sync(
@@ -111,9 +113,21 @@ fn read_binary_authorized_sync(
     read_binary_sync(&canonical)
 }
 
+fn retry_sharing_violation<T>(mut read: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..5 {
+        match read() {
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            result => return result,
+        }
+    }
+    read()
+}
+
 
 fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
-    let meta = std::fs::metadata(p).map_err(|e| {
+    let meta = retry_sharing_violation(|| fs::metadata(p)).map_err(|e| {
         log::debug!("fs_read_file stat({}) failed: {e}", p.display());
         e.to_string()
     })?;
@@ -128,7 +142,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::TooLarge { size, limit });
     }
 
-    let bytes = std::fs::read(p).map_err(|e| {
+    let bytes = retry_sharing_violation(|| fs::read(p)).map_err(|e| {
         log::debug!("fs_read_file read({}) failed: {e}", p.display());
         e.to_string()
     })?;
@@ -157,17 +171,72 @@ struct FileWrittenEvent {
     source: Option<String>,
 }
 
+pub(crate) fn persist_atomic(staged: NamedTempFile, target: &Path) -> std::io::Result<()> {
+    match staged.persist(target) {
+        Ok(_) => Ok(()),
+        #[cfg(windows)]
+        Err(error) if error.error.kind() == std::io::ErrorKind::CrossesDevices => {
+            persist_redirected(error.file, target)
+        }
+        Err(error) => Err(error.error),
+    }
+}
+
+#[cfg(windows)]
+fn persist_redirected(staged: NamedTempFile, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::OsString, io, os::windows::{ffi::OsStringExt, io::AsRawHandle}, path::PathBuf};
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
+
+    // MSIX can redirect the staging file to a different volume from the logical AppData directory.
+    let mut path = vec![0_u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            staged.as_file().as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let name = target.file_name().filter(|_| length < path.len())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid destination file path"))?;
+    let destination = PathBuf::from(OsString::from_wide(&path[..length])).with_file_name(name);
+    staged.persist(destination).map(|_| ()).map_err(|error| error.error)
+}
+
 /// Atomic write via O_EXCL tempfile in the target's parent, then rename.
 /// The random suffix is what blocks pre-staged symlink attacks.
-fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(
+    target: &Path,
+    content: &[u8],
+    expected: Option<&[u8]>,
+) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.as_file_mut().write_all(content)?;
     tmp.as_file_mut().sync_all()?;
-    tmp.persist(target).map_err(|e| e.error)?;
-    Ok(())
+    let _replace = FILE_REPLACE
+        .lock()
+        .map_err(|_| std::io::Error::other("File write lock is unavailable"))?;
+    if let Some(expected) = expected {
+        let metadata = fs::symlink_metadata(target)?;
+        if !metadata.is_file() || metadata.len() != expected.len() as u64 {
+            return Err(std::io::Error::other("File changed on disk. Reload the diff."));
+        }
+        let mut actual = Vec::with_capacity(expected.len());
+        fs::File::open(target)?
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut actual)?;
+        if actual != expected {
+            return Err(std::io::Error::other("File changed on disk. Reload the diff."));
+        }
+        tmp.as_file().set_permissions(metadata.permissions())?;
+    }
+    persist_atomic(tmp, target)
 }
 
 /// Returns the new mtime so the editor can track disk state for conflict
@@ -186,7 +255,7 @@ pub async fn fs_write_file(
         let workspace = WorkspaceEnv::from_option(workspace);
         let target = resolve_path(&path, &workspace);
         let original = fs::metadata(&target).ok();
-        write_atomic(&target, content.as_bytes()).map_err(|e| {
+        write_atomic(&target, content.as_bytes(), None).map_err(|e| {
             log::warn!("fs_write_file({}) failed: {e}", target.display());
             e.to_string()
         })?;
@@ -252,6 +321,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sharing_retry_preserves_other_errors() {
+        let mut attempts = 0;
+        let result: std::io::Result<()> = retry_sharing_violation(|| {
+            attempts += 1;
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture"))
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_file_recovers_after_windows_sharing_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.txt");
+        fs::write(&path, "fixture").unwrap();
+        let held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(32));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(65));
+            drop(held);
+        });
+        let result = read_file_sync(&path, false);
+        release.join().unwrap();
+        assert!(matches!(result.unwrap(), ReadResult::Text { content, .. } if content == "fixture"));
+    }
+
+    #[test]
     fn read_file_classifies_utf8_as_text() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("a.txt");
@@ -313,7 +411,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("note.txt");
         std::fs::write(&target, b"old").unwrap();
-        write_atomic(&target, b"new").unwrap();
+        write_atomic(&target, b"new", None).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
@@ -354,7 +452,7 @@ mod tests {
         let legacy = dir.path().join(".note.txt.terax.tmp");
         symlink(&outside, &legacy).unwrap();
 
-        write_atomic(&target, b"payload").unwrap();
+        write_atomic(&target, b"payload", None).unwrap();
 
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
         // The pre-staged symlink target must not have been written through.

@@ -26,12 +26,16 @@ export function getCachedDiff(key: string): GitDiffContentResult | undefined {
 
 export function invalidateDiff(key: string): void {
   cache.delete(key);
+  inflight.delete(key);
 }
 
-export function invalidateRepoDiffs(repoRoot: string): void {
-  const prefix = `${currentWorkspaceScopeKey()}|${repoRoot}|`;
+export function invalidateRepoDiffs(repoRoot: string, workspaceKey = currentWorkspaceScopeKey()): void {
+  const prefix = `${workspaceKey}|${repoRoot}|`;
   for (const k of [...cache.keys()]) {
     if (k.startsWith(prefix)) cache.delete(k);
+  }
+  for (const k of [...inflight.keys()]) {
+    if (k.startsWith(prefix)) inflight.delete(k);
   }
 }
 
@@ -65,11 +69,11 @@ export async function fetchWorkingDiff(
   const p = native
     .gitDiffContent(repoRoot, path, mode === "+", originalPath)
     .then((res) => {
-      touch(key, res);
+      if (inflight.get(key) === p) touch(key, res);
       return res;
     })
     .finally(() => {
-      inflight.delete(key);
+      if (inflight.get(key) === p) inflight.delete(key);
     });
   inflight.set(key, p);
   return p;
@@ -89,11 +93,11 @@ export async function fetchCommitDiff(
   const p = native
     .gitCommitFileDiff(repoRoot, sha, path, originalPath)
     .then((res) => {
-      touch(key, res);
+      if (inflight.get(key) === p) touch(key, res);
       return res;
     })
     .finally(() => {
-      inflight.delete(key);
+      if (inflight.get(key) === p) inflight.delete(key);
     });
   inflight.set(key, p);
   return p;

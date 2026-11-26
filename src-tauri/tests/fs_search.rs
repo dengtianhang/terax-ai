@@ -144,6 +144,26 @@ fn grep_respects_ignore_file() {
 }
 
 #[test]
+fn grep_regex_and_full_line_text_keep_the_public_worker_contract() {
+    let fx = FsFixture::new();
+    let line = format!("{}Value42\r\n", "x".repeat(1500));
+    fx.write("a.rs", &line);
+    let out = fs_grep(
+        "Value[0-9]+".into(),
+        fx.root_str(),
+        Some(vec!["*.rs".into()]),
+        Some(false),
+        Some(30),
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.hits.len(), 1);
+    assert_eq!(out.hits[0].text, line.trim_end_matches('\n'));
+    assert!(!out.truncated);
+    assert_eq!(out.files_scanned, 1);
+}
+
+#[test]
 fn glob_finds_files_by_pattern() {
     let fx = FsFixture::new();
     fx.write("src/a.rs", "");

@@ -563,6 +563,10 @@ mod windows {
 
         let mut cmd = CommandBuilder::new(&shell_path);
         super::apply_common(&mut cmd, cwd, blocks, control.as_ref());
+        cmd.env(
+            crate::modules::agent::CONSOLE_OWNER_PID_ENV,
+            std::process::id().to_string(),
+        );
 
         if is_powershell {
             match prepare_ps_profile() {
@@ -898,6 +902,26 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn local_windows_shell_records_the_console_owner() {
+            let fixture = tempfile::tempdir().unwrap();
+            let shell = fixture.path().join("cmd.exe");
+            fs::write(&shell, []).unwrap();
+            let command = build(
+                None,
+                WorkspaceEnv::Local,
+                false,
+                Some(shell.to_string_lossy().into_owned()),
+                None,
+            )
+            .unwrap();
+            let owner = std::process::id().to_string();
+            assert_eq!(
+                command.get_env(crate::modules::agent::CONSOLE_OWNER_PID_ENV),
+                Some(std::ffi::OsStr::new(&owner))
+            );
+        }
 
         #[test]
         fn builds_wsl_zsh_launch_spec_with_env_and_login() {

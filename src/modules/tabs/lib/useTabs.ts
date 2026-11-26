@@ -63,6 +63,7 @@ export type EditorTab = TabBase & {
    */
   preview: boolean;
   overrideLanguage?: string | null;
+  markdownView?: "rendered";
   markdownSplit?: boolean;
 };
 
@@ -202,6 +203,43 @@ export function planMarkdownTabOpen(
     ],
     tabId,
   };
+}
+
+export function applyMarkdownView(
+  tabs: Tab[],
+  id: number,
+  mode: "rendered" | "raw",
+): Tab[] {
+  return tabs.map((tab) => {
+    if (
+      tab.id !== id ||
+      !isMarkdownPath((tab as { path?: string }).path ?? "")
+    )
+      return tab;
+
+    if (mode === "raw" && tab.kind === "markdown") {
+      return {
+        ...tab,
+        kind: "editor" as const,
+        dirty: false,
+        preview: false,
+        overrideLanguage:
+          (tab as { overrideLanguage?: string | null }).overrideLanguage ??
+          null,
+      };
+    }
+
+    if (tab.kind !== "editor") return tab;
+    if (mode === "rendered") {
+      if (tab.dirty) return tab;
+      return { ...tab, markdownView: "rendered" };
+    }
+
+    if (!tab.markdownView) return tab;
+    const next = { ...tab };
+    delete next.markdownView;
+    return next;
+  });
 }
 
 export function planFileTabOpen(
@@ -381,6 +419,23 @@ export function planCloseOtherTabs(
   if (!anchor) return { closeIds: [], nextActiveId: activeId };
   const sameSpace = tabs.filter((t) => t.spaceId === anchor.spaceId);
   const closeIds = sameSpace.filter((t) => t.id !== anchorId).map((t) => t.id);
+  if (closeIds.length === 0) return { closeIds, nextActiveId: activeId };
+  return {
+    closeIds,
+    nextActiveId: closeIds.includes(activeId) ? anchorId : activeId,
+  };
+}
+
+export function planCloseTabsToLeft(
+  tabs: Tab[],
+  anchorId: number,
+  activeId: number,
+): CloseTabsPlan {
+  const anchor = tabs.find((t) => t.id === anchorId);
+  if (!anchor) return { closeIds: [], nextActiveId: activeId };
+  const sameSpace = tabs.filter((t) => t.spaceId === anchor.spaceId);
+  const idx = sameSpace.findIndex((t) => t.id === anchorId);
+  const closeIds = sameSpace.slice(0, idx).map((t) => t.id);
   if (closeIds.length === 0) return { closeIds, nextActiveId: activeId };
   return {
     closeIds,
@@ -572,24 +627,12 @@ export function planSpaceRemoval(
   return { tabs: next, disposeLeafIds, activeId };
 }
 
-export function useTabs(initial?: Partial<TerminalTab>) {
-  const [tabs, setTabs] = useState<Tab[]>(() => {
-    const tabId = 1;
-    const leafId = 2;
-    return [
-      {
-        id: tabId,
-        kind: "terminal",
-        spaceId: DEFAULT_SPACE_ID,
-        cold: true,
-        title: initial?.title ?? "shell",
-        cwd: initial?.cwd,
-        paneTree: { kind: "leaf", id: leafId, cwd: initial?.cwd },
-        activeLeafId: leafId,
-      },
-    ];
-  });
-  const [activeId, setActiveId] = useState(1);
+export function useTabs(
+  _initial?: Partial<TerminalTab>,
+  canWarm?: (tab: Tab) => boolean,
+) {
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [activeId, setActiveId] = useState(0);
   // Gates warming until boot resolves the restore, so no shell spawns before it.
   const [booted, setBooted] = useState(false);
   const nextIdRef = useRef(3);
@@ -607,13 +650,13 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   // Activating a cold tab warms it: one choke point for every activation path.
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || !tabs.find((tab) => tab.id === activeId)?.cold) return;
     setTabs((curr) => {
       const t = curr.find((x) => x.id === activeId);
-      if (!t?.cold) return curr;
+      if (!t?.cold || (canWarm && !canWarm(t))) return curr;
       return curr.map((x) => (x.id === activeId ? { ...x, cold: false } : x));
     });
-  }, [activeId, booted]);
+  }, [activeId, booted, canWarm, tabs]);
 
   const allocId = useCallback(() => nextIdRef.current++, []);
 
@@ -624,7 +667,6 @@ export function useTabs(initial?: Partial<TerminalTab>) {
   }, []);
 
   const replaceTabs = useCallback((next: Tab[], nextActiveId: number) => {
-    if (next.length === 0) return;
     tabsRef.current = next;
     activeIdRef.current = nextActiveId;
     setTabs(next);
@@ -1001,39 +1043,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
 
   const setMarkdownView = useCallback(
     (id: number, mode: "rendered" | "raw") => {
-      setTabs((curr) =>
-        curr.map((t) => {
-          if (
-            t.id !== id ||
-            !isMarkdownPath((t as { path?: string }).path ?? "")
-          )
-            return t;
-          if (mode === "raw" && t.kind === "markdown") {
-            return {
-              ...t,
-              kind: "editor" as const,
-              dirty: false,
-              preview: false,
-              overrideLanguage:
-                (t as { overrideLanguage?: string | null }).overrideLanguage ??
-                null,
-            };
-          }
-          if (mode === "rendered" && t.kind === "editor") {
-            if (t.dirty) return t;
-            return {
-              id: t.id,
-              kind: "markdown" as const,
-              spaceId: t.spaceId,
-              cold: t.cold,
-              title: t.title,
-              path: t.path,
-              overrideLanguage: t.overrideLanguage ?? null,
-            };
-          }
-          return t;
-        }),
-      );
+      setTabs((curr) => applyMarkdownView(curr, id, mode));
     },
     [],
   );
@@ -1092,10 +1102,12 @@ export function useTabs(initial?: Partial<TerminalTab>) {
       path: string;
       originalPath: string | null;
     }) => {
+      const spaceId = activeSpaceIdRef.current;
       const curr = tabsRef.current;
       const existing = curr.find(
         (t) =>
           t.kind === "git-commit-file" &&
+          t.spaceId === spaceId &&
           t.repoRoot === input.repoRoot &&
           t.sha === input.sha &&
           t.path === input.path,
@@ -1123,7 +1135,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
         {
           id,
           kind: "git-commit-file",
-          spaceId: activeSpaceIdRef.current,
+          spaceId,
           title,
           repoRoot: input.repoRoot,
           sha: input.sha,

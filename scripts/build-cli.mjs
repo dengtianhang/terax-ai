@@ -1,16 +1,20 @@
 import { cpSync, chmodSync, mkdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tauriDir = join(root, "src-tauri");
 const release = process.argv.includes("--release");
+const mermaid = process.argv.includes("--mermaid");
+const binary = mermaid ? "terax-mermaid-renderer" : "terax-cli";
 
 function run(command, args, { capture = false } = {}) {
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: "utf8",
+    windowsHide: true,
     stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
   });
   if (result.error) {
@@ -56,34 +60,42 @@ const cargoArgs = [
   "--manifest-path",
   join(tauriDir, "Cargo.toml"),
   "--package",
-  "terax-cli",
+  binary,
   "--bin",
-  "terax-cli",
+  binary,
   "--target",
   target,
 ];
 if (release) cargoArgs.push("--release");
 
+if (mermaid) {
+  const requireMermaid = createRequire(import.meta.resolve("@streamdown/mermaid"));
+  const directory = dirname(requireMermaid.resolve("mermaid/package.json"));
+  const script = join(directory, "dist", "mermaid.min.js");
+  requireArtifact(script, "Locked Mermaid browser bundle");
+  process.env.TERAX_MERMAID_SCRIPT = script;
+}
 run("cargo", cargoArgs);
 
 const extension = target.includes("windows") ? ".exe" : "";
 const profile = release ? "release" : "debug";
 const source = join(
-  tauriDir,
-  "target",
+  process.env.CARGO_TARGET_DIR
+    ? resolve(root, process.env.CARGO_TARGET_DIR)
+    : join(tauriDir, "target"),
   target,
   profile,
-  `terax-cli${extension}`,
+  `${binary}${extension}`,
 );
 const destination = join(
   tauriDir,
   "binaries",
-  `terax-cli-${target}${extension}`,
+  `${binary}-${target}${extension}`,
 );
-requireArtifact(source, "Built CLI artifact");
+requireArtifact(source, "Built sidecar");
 mkdirSync(dirname(destination), { recursive: true });
 cpSync(source, destination);
 if (!extension) chmodSync(destination, 0o755);
-requireArtifact(destination, "Prepared CLI sidecar");
+requireArtifact(destination, "Prepared sidecar");
 
 console.log(`Prepared ${destination.slice(root.length + 1)}`);

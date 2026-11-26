@@ -191,6 +191,12 @@ pub fn launch_cwd_snapshot() -> Option<PathBuf> {
     LAUNCH_CWD.get().and_then(|o| o.clone())
 }
 
+pub fn project_launch_cwd() -> Option<PathBuf> {
+    let cwd = launch_cwd_snapshot()?.canonicalize().ok()?;
+    let home = dirs::home_dir().and_then(|path| path.canonicalize().ok());
+    (cwd.parent().is_some() && home.as_ref() != Some(&cwd)).then_some(cwd)
+}
+
 fn resolve_launch_dir() -> PathBuf {
     if let Some(cwd) = launch_cwd_snapshot() {
         return cwd;
@@ -445,8 +451,10 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
             0
         };
         let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -664,6 +672,15 @@ mod tests {
     #[test]
     fn decode_command_output_keeps_ascii_without_nuls_as_utf8() {
         assert_eq!(decode_command_output(b"C:\\Users"), "C:\\Users");
+    }
+
+    #[test]
+    fn decode_command_output_preserves_lossy_edges() {
+        assert_eq!(decode_command_output(&[]), "");
+        assert_eq!(decode_command_output(&[0xff, 0xfe]), "");
+        assert_eq!(decode_command_output(&[0xff, 0xfe, 0x68, 0x00, 0xff]), "h");
+        assert_eq!(decode_command_output(&[0xff, 0xfe, 0x00, 0xd8]), "\u{fffd}");
+        assert_eq!(decode_command_output(&[0xff]), "\u{fffd}");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
@@ -28,6 +29,7 @@ import {
   useState,
 } from "react";
 import { IS_MAC } from "@/lib/platform";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
 import {
@@ -57,8 +59,9 @@ import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { useGlobalShortcuts } from "@/modules/shortcuts";
+import { useExplorerSearchShortcut } from "./lib/useExplorerSearchShortcut";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { setShowHidden } from "@/modules/settings/store";
 import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
 import type { TerminalPathDropTarget } from "@/modules/terminal";
 
@@ -228,6 +231,8 @@ export const FileExplorer = memo(
     },
     ref,
   ) {
+    const { t } = useI18n();
+    const showHidden = usePreferencesStore((state) => state.showHidden);
     const tree = useFileTree(rootPath, {
       onPathRenamed,
       onPathsDeleted,
@@ -508,16 +513,7 @@ export const FileExplorer = memo(
       [entryPaths, scrollEntryIntoView, collapseSelectionTo],
     );
 
-    useGlobalShortcuts({
-      "explorer.search": () => {
-        if (searchRef.current?.isFocused()) {
-          setIsSearchOpen(false);
-          return;
-        }
-        setIsSearchOpen(true);
-        searchRef.current?.focus();
-      },
-    });
+    useExplorerSearchShortcut(visible, searchRef, setIsSearchOpen);
 
     if (!rootPath) {
       return (
@@ -878,8 +874,8 @@ export const FileExplorer = memo(
                   }}
                 >
                   {deleteConfirm
-                    ? "Click again to confirm"
-                    : `Delete ${selectedPaths.size} items`}
+                    ? t("menu.confirmDelete")
+                    : t("menu.deleteItems").replace("{count}", String(selectedPaths.size))}
                 </ContextMenuItem>
               ) : menuTarget ? (
                 <>
@@ -888,7 +884,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenFile(menuTarget.path, true)}
                     >
-                      Open
+                      {t("menu.open")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onRevealInTerminal && (
@@ -896,7 +892,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onRevealInTerminal(menuTarget.path)}
                     >
-                      Open in Terminal
+                      {t("menu.terminal")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onOpenInSourceControl && (
@@ -904,7 +900,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenInSourceControl(menuTarget.path)}
                     >
-                      Open in Source Control
+                      {t("menu.sourceControl")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onOpenGitHistory && (
@@ -912,14 +908,14 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenGitHistory(menuTarget.path)}
                     >
-                      Open Git History
+                      {t("menu.gitHistory")}
                     </ContextMenuItem>
                   )}
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void revealInFinder(menuTarget.path)}
                   >
-                    Reveal in Finder
+                    {t("menu.reveal")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
@@ -933,7 +929,7 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    New File
+                    {t("menu.newFile")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
@@ -946,7 +942,7 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    New Folder
+                    {t("menu.newFolder")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
@@ -958,7 +954,7 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    Paste
+                    {t("menu.paste")}
                     <ContextMenuShortcut>{PASTE_HINT}</ContextMenuShortcut>
                   </ContextMenuItem>
                   <ContextMenuSeparator />
@@ -966,7 +962,7 @@ export const FileExplorer = memo(
                     className={COMPACT_ITEM}
                     onSelect={() => void copyToClipboard(menuTarget.path)}
                   >
-                    Copy Path
+                    {t("menu.copyPath")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
@@ -976,14 +972,14 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    Copy Relative Path
+                    {t("menu.copyRelative")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => onAttachToAgent?.(menuTarget.path)}
                   >
-                    Attach to Agent
+                    {t("menu.attachAgent")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
@@ -1000,7 +996,7 @@ export const FileExplorer = memo(
                       }
                     }}
                   >
-                    {deleteConfirm ? "Click again to confirm" : "Delete"}
+                    {deleteConfirm ? t("menu.confirmDelete") : t("menu.delete")}
                   </ContextMenuItem>
                 </>
               ) : (
@@ -1010,7 +1006,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onRevealInTerminal(rootPath)}
                     >
-                      Open in Terminal
+                      {t("menu.terminal")}
                     </ContextMenuItem>
                   )}
                   {onOpenInSourceControl && (
@@ -1018,7 +1014,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenInSourceControl(rootPath)}
                     >
-                      Open in Source Control
+                      {t("menu.sourceControl")}
                     </ContextMenuItem>
                   )}
                   {onOpenGitHistory && (
@@ -1026,33 +1022,33 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenGitHistory(rootPath)}
                     >
-                      Open Git History
+                      {t("menu.gitHistory")}
                     </ContextMenuItem>
                   )}
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void revealInFinder(rootPath)}
                   >
-                    Reveal in Finder
+                    {t("menu.reveal")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.beginCreate(rootPath, "file")}
                   >
-                    New File
+                    {t("menu.newFile")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.beginCreate(rootPath, "dir")}
                   >
-                    New Folder
+                    {t("menu.newFolder")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void pasteInto(rootPath)}
                   >
-                    Paste
+                    {t("menu.paste")}
                     <ContextMenuShortcut>{PASTE_HINT}</ContextMenuShortcut>
                   </ContextMenuItem>
                   <ContextMenuSeparator />
@@ -1060,16 +1056,21 @@ export const FileExplorer = memo(
                     className={COMPACT_ITEM}
                     onSelect={() => void copyToClipboard(rootPath)}
                   >
-                    Copy Path
+                    {t("menu.copyPath")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.refresh(rootPath)}
                   >
-                    Refresh
+                    {t("menu.refresh")}
                   </ContextMenuItem>
                 </>
               )}
+              <ContextMenuSeparator />
+              <ContextMenuCheckboxItem className={COMPACT_ITEM} checked={showHidden}
+                onCheckedChange={(checked) => void setShowHidden(checked)}>
+                {t("showHidden")}
+              </ContextMenuCheckboxItem>
             </ContextMenuContent>
           </ContextMenu>
         ) : null}

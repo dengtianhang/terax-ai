@@ -1,11 +1,11 @@
 import {
+  listenFileWritten,
   listenFsChanged,
   parentDir,
   watchAdd,
   watchRemove,
 } from "@/modules/explorer/lib/watch";
 import type { Tab } from "@/modules/tabs";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type RefObject, useEffect, useRef } from "react";
 import type { EditorPaneHandle } from "./EditorPane";
 
@@ -41,22 +41,15 @@ export function useEditorFileSync({ tabs, tabsRef, editorRefs }: Params) {
   }, [tabs, editorRefs]);
 
   useEffect(() => {
-    type FileWrittenPayload = { path: string; source?: string };
-    const unlistenPromise =
-      getCurrentWebviewWindow().listen<FileWrittenPayload>(
-        "fs:file-written",
-        (event) => {
-          if (event.payload.source === "editor") return;
-          const normalizedPath = event.payload.path.replace(/\\/g, "/");
-          const currentTabs = tabsRef.current;
-          for (const t of currentTabs) {
-            if (t.kind !== "editor") continue;
-            if (t.path.replace(/\\/g, "/") === normalizedPath) {
-              editorRefs.current.get(t.id)?.reload();
-            }
-          }
-        },
-      );
+    const unlistenPromise = listenFileWritten(({ path, source }) => {
+      if (source === "editor") return;
+      const normalizedPath = path.replace(/\\/g, "/");
+      for (const t of tabsRef.current) {
+        if (t.kind === "editor" && t.path.replace(/\\/g, "/") === normalizedPath) {
+          editorRefs.current.get(t.id)?.reload();
+        }
+      }
+    });
     return () => {
       void unlistenPromise.then((un) => un());
     };

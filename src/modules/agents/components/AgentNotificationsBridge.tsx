@@ -74,6 +74,9 @@ function handleSignal(sig: AgentSignal, ctx: Ctx): void {
     case "working":
       store.setStatus(leafId, "working");
       return;
+    case "idle":
+      store.setStatus(leafId, "idle");
+      return;
     case "attention": {
       store.setStatus(leafId, "waiting");
       const session = store.sessions[leafId];

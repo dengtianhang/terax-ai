@@ -50,6 +50,21 @@ describe("agent session store", () => {
     expect(useAgentStore.getState().sessions[7]).toBeUndefined();
   });
 
+  it("drops an idle session from the attention target and keeps it active", () => {
+    const store = useAgentStore.getState();
+    store.start(7, 3, "gemini");
+    store.setStatus(7, "waiting");
+    expect(nextAttentionTarget()).toEqual({ tabId: 3, leafId: 7 });
+
+    store.setStatus(7, "idle");
+    expect(nextAttentionTarget()).toBeNull();
+    expect(useAgentStore.getState().sessions[7]).toMatchObject({
+      agent: "gemini",
+      status: "idle",
+      attentionSince: null,
+    });
+  });
+
   it("dedupes local agent state when neither status nor agent changed", () => {
     useAgentStore.getState().setLocalAgent({ agent: "pi", status: "working" });
     const before = useAgentStore.getState().localAgent;

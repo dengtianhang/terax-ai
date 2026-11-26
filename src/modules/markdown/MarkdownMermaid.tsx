@@ -7,8 +7,9 @@ import {
   ZoomOutAreaIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { mermaid } from "@streamdown/mermaid";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type VerifiedMermaidSvg, verifyMermaidSvg } from "./mermaidSvg";
 
 function ActionButton({
   label,
@@ -33,32 +34,32 @@ function ActionButton({
 }
 
 export function MarkdownMermaid({ code }: { code: string }) {
-  const [svg, setSvg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{
+    code: string;
+    svg?: VerifiedMermaidSvg;
+    error?: string;
+  } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
+  const diagramRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef({ active: false, x: 0, y: 0, panX: 0, panY: 0 });
+  const current = result?.code === code ? result : null;
+  const svg = current?.svg;
+  const error = current?.error;
 
   useEffect(() => {
     let cancelled = false;
-    setSvg(null);
-    setError(null);
+    setResult(null);
     setZoom(1);
     setPan({ x: 0, y: 0 });
-    const id = `terax-mermaid-${Math.random().toString(36).slice(2)}`;
-    void mermaid
-      .getMermaid({
-        startOnLoad: false,
-        securityLevel: "strict",
-      })
-      .render(id, code)
-      .then((result) => {
-        if (!cancelled) setSvg(result.svg);
+    void invoke<string>("render_markdown_mermaid", { code })
+      .then((markup) => {
+        if (!cancelled) setResult({ code, svg: verifyMermaidSvg(markup) });
       })
       .catch((reason: unknown) => {
         if (!cancelled) {
-          setError(reason instanceof Error ? reason.message : String(reason));
+          setResult({ code, error: reason instanceof Error ? reason.message : String(reason) });
         }
       });
     return () => {
@@ -66,10 +67,18 @@ export function MarkdownMermaid({ code }: { code: string }) {
     };
   }, [code]);
 
+  useLayoutEffect(() => {
+    const host = diagramRef.current;
+    if (!svg || !host) return;
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    shadow.replaceChildren(svg.element);
+    return () => shadow.replaceChildren();
+  }, [svg]);
+
   const downloadSvg = () => {
     if (!svg) return;
     const url = URL.createObjectURL(
-      new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+      new Blob([svg.markup], { type: "image/svg+xml;charset=utf-8" }),
     );
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -79,7 +88,7 @@ export function MarkdownMermaid({ code }: { code: string }) {
   };
 
   const copySvg = () => {
-    if (svg) void navigator.clipboard.writeText(svg);
+    if (svg) void navigator.clipboard.writeText(svg.markup);
   };
 
   const resetZoom = () => {
@@ -88,6 +97,12 @@ export function MarkdownMermaid({ code }: { code: string }) {
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.composedPath().some((node) =>
+      node instanceof Element &&
+      node.matches("button, a, text, tspan, foreignObject, foreignObject *")
+    )) {
+      return;
+    }
     dragRef.current = {
       active: true,
       x: event.clientX,
@@ -162,11 +177,11 @@ export function MarkdownMermaid({ code }: { code: string }) {
           <ActionButton label="Reset zoom" onClick={resetZoom} icon={Refresh01Icon} />
         </div>
         <div
+          ref={diagramRef}
           className="min-w-full origin-center transition-transform"
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           }}
-          dangerouslySetInnerHTML={{ __html: svg }}
         />
       </div>
     </div>

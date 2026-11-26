@@ -1,4 +1,5 @@
 import { LazyStore } from "@tauri-apps/plugin-store";
+import { isTemporaryWorkspaceWindow } from "@/lib/launchDir";
 import type { WorkspaceEnv } from "@/modules/workspace";
 import type { SerializedTab } from "./serialize";
 
@@ -33,6 +34,7 @@ export type LoadedSpaces = {
 };
 
 export async function loadAll(): Promise<LoadedSpaces> {
+  if (isTemporaryWorkspaceWindow()) return { spaces: [], activeId: null, states: new Map() };
   const entries = await store.entries();
   let spaces: SpaceMeta[] = [];
   let activeId: string | null = null;
@@ -48,18 +50,22 @@ export async function loadAll(): Promise<LoadedSpaces> {
 }
 
 export async function saveSpacesList(spaces: SpaceMeta[]): Promise<void> {
+  if (isTemporaryWorkspaceWindow()) return;
   await store.set(KEY_SPACES, spaces);
 }
 
 export async function saveActiveId(id: string | null): Promise<void> {
+  if (isTemporaryWorkspaceWindow()) return;
   await store.set(KEY_ACTIVE, id);
 }
 
 export async function saveState(id: string, state: SpaceState): Promise<void> {
+  if (isTemporaryWorkspaceWindow()) return;
   await store.set(stateKey(id), state);
 }
 
 export async function deleteSpaceData(id: string): Promise<void> {
+  if (isTemporaryWorkspaceWindow()) return;
   await store.delete(stateKey(id));
 }
 

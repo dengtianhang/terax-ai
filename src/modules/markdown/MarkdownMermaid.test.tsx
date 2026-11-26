@@ -12,11 +12,11 @@ describe("Markdown Mermaid runtime renderer", () => {
     expect(source).toContain("MarkdownMermaid");
   });
 
-  it("uses strict Mermaid SVG rendering", () => {
+  it("uses the dedicated renderer and verifies SVG before publication", () => {
     const source = readFileSync(path.join(here, "MarkdownMermaid.tsx"), "utf8");
-    expect(source).toContain("getMermaid");
-    expect(source).toContain("dangerouslySetInnerHTML");
-    expect(source).toContain('securityLevel: "strict"');
+    expect(source).toContain('invoke<string>("render_markdown_mermaid"');
+    expect(source).toContain("verifyMermaidSvg(markup)");
+    expect(source).not.toContain("dangerouslySetInnerHTML");
   });
 
   it("provides zoom, reset, download, copy, and fullscreen controls", () => {

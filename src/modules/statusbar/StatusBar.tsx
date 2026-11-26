@@ -15,6 +15,7 @@ import { IncognitoIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
+import { RecentDirectoriesMenu } from "./RecentDirectoriesMenu";
 import { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";
 
 type Props = {
@@ -22,6 +23,8 @@ type Props = {
   filePath?: string | null;
   home: string | null;
   onCd: (path: string) => void;
+  onOpenRecentDirectory?: (path: string) => void;
+  onOpenRecentInNewWindow?: (path: string) => void;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
   onOpenMini: () => void;
   /** Opens the panel, or Settings > Models when no API key is loaded. */
@@ -36,6 +39,8 @@ export function StatusBar({
   filePath,
   home,
   onCd,
+  onOpenRecentDirectory,
+  onOpenRecentInNewWindow,
   onWorkspaceChange,
   onOpenMini,
   onOpenAi,
@@ -48,6 +53,9 @@ export function StatusBar({
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
+        {onOpenRecentDirectory && (
+          <RecentDirectoriesMenu onOpenDirectory={onOpenRecentDirectory} onOpenInNewWindow={onOpenRecentInNewWindow} />
+        )}
         <CwdBreadcrumb cwd={cwd} filePath={filePath} home={home} onCd={onCd} />
         <LspStatusPill filePath={filePath ?? null} />
         <DiagnosticsBadge filePath={filePath ?? null} />

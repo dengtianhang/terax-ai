@@ -129,6 +129,14 @@ fn version_meets_minimum(found: &str, required: &str) -> bool {
 }
 
 pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> Result<TextSource> {
+    let output = git_show_blob(workspace, repo_root, spec)?;
+    if output.exit_code != Some(0) {
+        return Ok(TextSource::Missing);
+    }
+    Ok(decode_text(output.stdout))
+}
+
+pub(super) fn git_show_blob(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> Result<GitOutput> {
     let output = run_git(
         workspace,
         Some(repo_root),
@@ -142,10 +150,7 @@ pub fn git_show_text(workspace: &WorkspaceEnv, repo_root: &str, spec: &str) -> R
     if output.timed_out {
         return Err(GitError::TimedOut("git show"));
     }
-    if output.exit_code != Some(0) {
-        return Ok(TextSource::Missing);
-    }
-    Ok(decode_text(output.stdout))
+    Ok(output)
 }
 
 pub fn git_stdout_line_opt<I, S>(

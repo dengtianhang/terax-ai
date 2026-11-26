@@ -1,10 +1,10 @@
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::modules::git::operations;
 use crate::modules::git::types::{
     DiscardEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult, GitDiffContentResult,
     GitDiffResult, GitLogEntry, GitPanelSnapshot, GitPushResult, GitRepoInfo,
-    GitRepositoriesSnapshot, GitStatusSnapshot,
+    GitRepositoriesSnapshot, GitRestoreDiffChunk, GitStatusSnapshot,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -109,6 +109,22 @@ pub async fn git_diff_content(
         .map_err(Into::into)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn git_restore_diff_chunk(
+    repo_root: String,
+    change: GitRestoreDiffChunk,
+    workspace: Option<WorkspaceEnv>,
+    app: AppHandle,
+) -> Result<(), String> {
+    let workspace = WorkspaceEnv::from_option(workspace);
+    let path = blocking(app.clone(), move |r| {
+        operations::restore_diff_chunk(r, &repo_root, &change, &workspace).map_err(Into::into)
+    })
+    .await?;
+    let _ = app.emit("fs:file-written", serde_json::json!({ "path": path }));
+    Ok(())
 }
 
 #[tauri::command]

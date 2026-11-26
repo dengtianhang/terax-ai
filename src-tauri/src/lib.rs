@@ -8,21 +8,31 @@ use modules::{
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use tauri::{PhysicalPosition, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
 /// Drained on first read so HMR / re-mounts can't replay the launch dir.
 #[derive(Default)]
-struct LaunchDir(Mutex<Option<String>>);
+struct LaunchDir(Mutex<Option<String>>, bool);
 
 /// Drained on first read so HMR / re-mounts can't replay the launch files.
 #[derive(Default)]
 struct LaunchFiles(Mutex<Vec<String>>);
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchDirectory {
+    dir: Option<String>,
+    temporary_window: bool,
+}
+
 #[tauri::command]
-fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
-    state.0.lock().expect("LaunchDir mutex poisoned").take()
+fn get_launch_dir(state: State<'_, LaunchDir>) -> LaunchDirectory {
+    LaunchDirectory {
+        dir: state.0.lock().expect("LaunchDir mutex poisoned").take(),
+        temporary_window: state.1,
+    }
 }
 
 #[tauri::command]
@@ -39,12 +49,14 @@ enum LaunchEntry {
 struct LaunchTarget {
     dir: Option<String>,
     files: Vec<String>,
+    explicit_directory: bool,
 }
 
 /// First dir arg (else the first file's parent) becomes the workspace; every
 /// file arg is opened. Kept free of fs/env access so it stays unit-testable.
 fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
     let mut dir = None;
+    let mut first_parent = None;
     let mut files = Vec::new();
     for entry in entries {
         match entry {
@@ -54,14 +66,15 @@ fn resolve_launch_target(entries: Vec<LaunchEntry>) -> LaunchTarget {
                 }
             }
             LaunchEntry::File(path) => {
-                if dir.is_none() {
-                    dir = path.parent().map(fs::to_canon);
+                if files.is_empty() {
+                    first_parent = path.parent().map(fs::to_canon);
                 }
                 files.push(fs::to_canon(&path));
             }
         }
     }
-    LaunchTarget { dir, files }
+    let explicit_directory = dir.is_some();
+    LaunchTarget { dir: dir.or(first_parent), files, explicit_directory }
 }
 
 fn parse_launch_target() -> LaunchTarget {
@@ -81,8 +94,73 @@ fn parse_launch_target() -> LaunchTarget {
     resolve_launch_target(entries)
 }
 
-const fn settings_always_on_top(is_macos: bool) -> bool {
-    !is_macos
+const NEW_WORKSPACE_WINDOW_ARG: &str = "--new-workspace-window";
+
+#[tauri::command]
+async fn open_workspace_window(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    fs::blocking(move || {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("Expected an absolute workspace directory".into());
+        }
+        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        if !path.is_dir() || !app.state::<workspace::WorkspaceRegistry>().is_authorized(&path) {
+            return Err("Workspace directory is unavailable".into());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        std::process::Command::new(executable)
+            .arg(NEW_WORKSPACE_WINDOW_ARG)
+            .arg(&path)
+            .current_dir(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }).await
+}
+
+#[cfg(any(test, windows))]
+fn center_in_work_area(origin: i32, area: u32, window: u32) -> i32 {
+    origin.saturating_add((area.saturating_sub(window) / 2) as i32)
+}
+
+#[cfg(windows)]
+fn center_on_monitor(window: &tauri::WebviewWindow, monitor: &tauri::window::Monitor) {
+    let Ok(size) = window.outer_size() else { return };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor() / window.scale_factor().unwrap_or(monitor.scale_factor());
+    let _ = window.set_position(PhysicalPosition::new(
+        center_in_work_area(area.position.x, area.size.width, (f64::from(size.width) * scale).round() as u32),
+        center_in_work_area(area.position.y, area.size.height, (f64::from(size.height) * scale).round() as u32),
+    ));
+}
+
+#[cfg(windows)]
+fn place_settings(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if let Some(monitor) = app.get_webview_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+    {
+        center_on_monitor(window, &monitor);
+    }
+}
+
+#[cfg(windows)]
+fn center_after_restore(main: &tauri::WebviewWindow) {
+    let window = main.clone();
+    let last_monitor = Mutex::new(None);
+    main.on_window_event(move |event| {
+        if !matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) { return; }
+        let Ok(maximized) = window.is_maximized() else { return };
+        if maximized {
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                *last_monitor.lock().unwrap() = Some(monitor);
+            }
+        } else if matches!(event, WindowEvent::Resized(_)) {
+            let monitor = last_monitor.lock().unwrap().take();
+            if let Some(monitor) = monitor {
+                center_on_monitor(&window, &monitor);
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -93,8 +171,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     };
 
     if let Some(window) = app.get_webview_window("settings") {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let _ = window.set_always_on_top(true);
+        #[cfg(windows)]
+        place_settings(&app, &window);
         let _ = window.show();
         let _ = window.set_focus();
         if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
@@ -111,7 +191,7 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
         .min_inner_size(820.0, 620.0)
         .resizable(true)
         .visible(false)
-        .always_on_top(settings_always_on_top(cfg!(target_os = "macos")));
+        .always_on_top(cfg!(target_os = "linux"));
 
     // A normal-level child stays above Terax but recedes with the app on macOS.
     // Never combine the macOS parent with always_on_top; that breaks WebView
@@ -132,8 +212,10 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.decorations(false).transparent(true);
 
-    #[cfg_attr(windows, allow(unused_variables))]
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(windows)]
+    place_settings(&app, &window);
 
     // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
     // builder-time decorations flag — re-assert it after realize.
@@ -168,26 +250,37 @@ pub fn run() {
     {
         let args: Vec<String> = std::env::args().collect();
         if args.get(1).map(String::as_str) == Some("__terax_notify") {
-            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
-                agent::emit_conout_marker(agent, event);
-            }
             use std::io::Write;
+            // Attaching to the terminal can replace the runner's stdout handle.
             let mut out = std::io::stdout();
             let _ = out.write_all(b"{}");
             let _ = out.flush();
+            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
+                agent::emit_conout_marker(agent, event);
+            }
             std::process::exit(0);
         }
     }
 
     modules::runtime::install();
 
+    let application = tauri::generate_context!();
     let launch = parse_launch_target();
+    let temporary_window = std::env::args().any(|arg| arg == NEW_WORKSPACE_WINDOW_ARG);
+    #[cfg(not(target_os = "macos"))]
+    if !temporary_window && !launch.explicit_directory
+        && control::file_launch::forward(&application.config().identifier, &launch.files)
+    {
+        return;
+    }
     let cli_dir = launch.dir.clone();
     workspace::init_launch_cwd(cli_dir.as_deref());
+    let project_dir = cli_dir.clone().or_else(|| workspace::project_launch_cwd().map(fs::to_canon));
     let control_state = control::ControlState::default();
     let control_for_setup = control_state.clone();
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .append_invoke_initialization_script(fs::search_session::PAGE_INIT);
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -202,6 +295,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .with_filter(move |_| !temporary_window)
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
@@ -224,6 +318,9 @@ pub fn run() {
                 if let Some(state) = webview.try_state::<pty::PtyState>() {
                     state.reset_webview(webview.label());
                 }
+                if let Some(state) = webview.try_state::<fs::search_session::SearchSessions>() {
+                    state.started(webview.window().label());
+                }
             }
         })
         .setup(move |_app| {
@@ -231,8 +328,12 @@ pub fn run() {
             modules::bench::guard(_app.handle())?;
             #[cfg(target_os = "macos")]
             modules::window_presentation::macos::install(_app.handle());
-            if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone()) {
+            if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone(), !temporary_window) {
                 log::warn!("could not start Terax control server: {error}");
+            }
+            #[cfg(windows)]
+            if let Some(main) = _app.get_webview_window("main") {
+                center_after_restore(&main);
             }
             #[cfg(target_os = "macos")]
             if let Some(main) = _app.get_webview_window("main") {
@@ -251,6 +352,7 @@ pub fn run() {
         .manage(pty::PtyState::default())
         .manage(net::AiStreamState::default())
         .manage(modules::ai_sessions::SessionFilesState::default())
+        .manage(modules::recent_directories::RecentDirectoriesState::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
         .manage(control_state)
         .manage(shell::ShellState::default())
@@ -259,6 +361,7 @@ pub fn run() {
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
         .manage(fs::supersede::Supersede::default())
+        .manage(fs::search_session::SearchSessions::default())
         .manage(fs::index::FileIndexState::default())
         .manage({
             let registry = workspace::WorkspaceRegistry::default();
@@ -268,7 +371,7 @@ pub fn run() {
             }
             registry
         })
-        .manage(LaunchDir(Mutex::new(cli_dir)))
+        .manage(LaunchDir(Mutex::new(project_dir), temporary_window))
         .manage(LaunchFiles(Mutex::new(launch.files)))
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
@@ -310,6 +413,9 @@ pub fn run() {
             fs::search::fs_list_files,
             fs::grep::fs_grep,
             fs::grep::fs_grep_interactive,
+            fs::search_session::fs_grep_cancel,
+            fs::search_session::fs_search_page_init,
+            fs::search_session::fs_search_page_confirm,
             fs::grep::fs_glob,
             git::commands::git_resolve_repo,
             git::commands::git_panel_snapshot,
@@ -317,6 +423,7 @@ pub fn run() {
             git::commands::git_status,
             git::commands::git_diff,
             git::commands::git_diff_content,
+            git::commands::git_restore_diff_chunk,
             git::commands::git_stage,
             git::commands::git_unstage,
             git::commands::git_discard,
@@ -344,10 +451,14 @@ pub fn run() {
             workspace::ipc::wsl_home,
             workspace::workspace_authorize,
             workspace::workspace_current_dir,
+            modules::recent_directories::recent_directories_read,
+            modules::recent_directories::recent_directories_write,
+            modules::mermaid::render_markdown_mermaid,
             control::control_frontend_ready,
             control::control_respond,
             get_launch_dir,
             get_launch_files,
+            open_workspace_window,
             open_settings_window,
             agent::agent_enable_hooks,
             agent::agent_hooks_status,
@@ -378,10 +489,16 @@ pub fn run() {
             #[cfg(feature = "bench")]
             modules::bench::bench_exit,
         ])
-        .build(tauri::generate_context!())
+        .build(application)
         .expect("error while building tauri application")
         .run(|app, event| {
             match event {
+                #[cfg(not(target_os = "macos"))]
+                tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Focused(true), .. } => {
+                    if let Some(state) = app.try_state::<control::ControlState>() {
+                        state.mark_window_focused();
+                    }
+                }
                 tauri::RunEvent::WindowEvent {
                     label,
                     event: tauri::WindowEvent::Destroyed,
@@ -392,6 +509,9 @@ pub fn run() {
                     }
                     if let Some(state) = app.try_state::<pty::PtyState>() {
                         state.destroy_webview(&label);
+                    }
+                    if let Some(state) = app.try_state::<fs::search_session::SearchSessions>() {
+                        state.destroyed(&label);
                     }
                 }
                 // Servers exit on stdin EOF, but destructors are not guaranteed
@@ -443,7 +563,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod launch_target_tests {
-    use super::{resolve_launch_target, settings_always_on_top, LaunchEntry, LaunchTarget};
+    use super::{center_in_work_area, resolve_launch_target, LaunchEntry, LaunchTarget};
     use std::path::PathBuf;
 
     #[test]
@@ -456,6 +576,7 @@ mod launch_target_tests {
         let out = resolve_launch_target(vec![LaunchEntry::Dir(PathBuf::from("/home/u/proj"))]);
         assert_eq!(out.dir.as_deref(), Some("/home/u/proj"));
         assert!(out.files.is_empty());
+        assert!(out.explicit_directory);
     }
 
     #[test]
@@ -465,6 +586,7 @@ mod launch_target_tests {
         ))]);
         assert_eq!(out.dir.as_deref(), Some("/home/u/proj"));
         assert_eq!(out.files, vec!["/home/u/proj/main.rs".to_string()]);
+        assert!(!out.explicit_directory);
     }
 
     #[test]
@@ -483,16 +605,16 @@ mod launch_target_tests {
     #[test]
     fn explicit_dir_takes_precedence_over_file_parent() {
         let out = resolve_launch_target(vec![
-            LaunchEntry::Dir(PathBuf::from("/workspace")),
             LaunchEntry::File(PathBuf::from("/other/x.rs")),
+            LaunchEntry::Dir(PathBuf::from("/workspace")),
         ]);
         assert_eq!(out.dir.as_deref(), Some("/workspace"));
         assert_eq!(out.files, vec!["/other/x.rs".to_string()]);
     }
 
     #[test]
-    fn settings_float_only_outside_macos() {
-        assert!(!settings_always_on_top(true));
-        assert!(settings_always_on_top(false));
+    fn center_respects_the_physical_work_area_including_negative_origins() {
+        assert_eq!(center_in_work_area(-1920, 1920, 800), -1360);
+        assert_eq!(center_in_work_area(50, 800, 900), 50);
     }
 }

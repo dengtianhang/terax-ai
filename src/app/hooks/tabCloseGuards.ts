@@ -32,7 +32,7 @@ export function hasOpenPathTab(tabs: readonly Tab[], path: string): boolean {
   );
 }
 
-export type CloseManyKind = "right" | "other";
+export type CloseManyKind = "left" | "right" | "other";
 
 export type CloseManyHazards = {
   dirtyIds: number[];
