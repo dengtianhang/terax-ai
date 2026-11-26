@@ -1,4 +1,10 @@
 import {
+  DEFAULT_LOCALE,
+  isLocale,
+  type Locale,
+  normalizeLocale,
+} from "@/lib/i18n/locale";
+import {
   type AutocompleteProviderId,
   type CustomEndpoint,
   DEFAULT_AUTOCOMPLETE_MODEL,
@@ -22,7 +28,6 @@ import {
 import type { KeyBinding, ShortcutId } from "@/modules/shortcuts/shortcuts";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { LazyStore } from "@tauri-apps/plugin-store";
-import { DEFAULT_LOCALE, isLocale, type Locale } from "@/lib/i18n/resources";
 
 export type ThemePref = "system" | "light" | "dark";
 
@@ -120,8 +125,8 @@ export const EDITOR_THEME_LABELS: Record<EditorThemeId, string> = {
 };
 
 export type Preferences = {
-  locale: Locale;
   theme: ThemePref;
+  locale: Locale;
   themeId: string;
   backgroundKind: BackgroundKind;
   backgroundImageId: string | null;
@@ -159,7 +164,9 @@ export type Preferences = {
   editorWordWrapColumn: number;
   showHidden: boolean;
   explorerGitDecorations: boolean;
-  terminalWebglEnabled: boolean;
+  sourceControlAutoRefresh: boolean;
+  terminalRenderer: "auto" | "webgl";
+  terminalScreenReader: boolean;
   terminalCursorBlink: boolean;
   terminalCursorStyle: TerminalCursorStyle;
   terminalFontFamily: string;
@@ -255,7 +262,9 @@ const KEY_EDITOR_WORD_WRAP_COLUMN = "editorWordWrapColumn";
 const KEY_SHOW_HIDDEN = "showHidden";
 const LEGACY_KEY_SHOW_HIDDEN_DIRS = "showHiddenDirectories";
 const KEY_EXPLORER_GIT_DECORATIONS = "explorerGitDecorations";
-const KEY_TERMINAL_WEBGL_ENABLED = "terminalWebglEnabled";
+const KEY_SOURCE_CONTROL_AUTO_REFRESH = "sourceControlAutoRefresh";
+const KEY_TERMINAL_RENDERER = "terminalRenderer";
+const KEY_TERMINAL_SCREEN_READER = "terminalScreenReader";
 const KEY_TERMINAL_CURSOR_BLINK = "terminalCursorBlink";
 const KEY_TERMINAL_CURSOR_STYLE = "terminalCursorStyle";
 const KEY_TERMINAL_FONT_FAMILY = "terminalFontFamily";
@@ -281,9 +290,9 @@ const KEY_EDITOR_CUSTOM_FORMAT_COMMAND = "editorCustomFormatCommand";
 const KEY_LSP_ACTIVATION = "lspActivation";
 const KEY_LSP_CUSTOM_SERVERS = "lspCustomServers";
 
-export const TERMINAL_FONT_SIZE_DEFAULT = 14;
-export const TERMINAL_FONT_SIZE_MIN = 8;
-export const TERMINAL_FONT_SIZE_MAX = 32;
+const TERMINAL_FONT_SIZE_DEFAULT = 14;
+const TERMINAL_FONT_SIZE_MIN = 8;
+const TERMINAL_FONT_SIZE_MAX = 32;
 
 export const TERMINAL_FONT_SIZES = [
   10, 12, 13, 14, 15, 16, 18, 20, 22, 24,
@@ -300,16 +309,16 @@ export const EDITOR_WORD_WRAP_COLUMN_DEFAULT = 80;
 export const EDITOR_WORD_WRAP_COLUMN_MIN = 20;
 export const EDITOR_WORD_WRAP_COLUMN_MAX = 500;
 
-export const TERMINAL_SCROLLBACK_DEFAULT = 2000;
-export const TERMINAL_SCROLLBACK_MIN = 200;
-export const TERMINAL_SCROLLBACK_MAX = 50_000;
+const TERMINAL_SCROLLBACK_DEFAULT = 2000;
+const TERMINAL_SCROLLBACK_MIN = 200;
+const TERMINAL_SCROLLBACK_MAX = 50_000;
 export const TERMINAL_SCROLLBACK_PRESETS = [
   500, 1000, 2000, 5000, 10_000, 25_000,
 ] as const;
 
 export const DEFAULT_PREFERENCES: Preferences = {
-  locale: DEFAULT_LOCALE,
   theme: "system",
+  locale: DEFAULT_LOCALE,
   themeId: DEFAULT_THEME_ID,
   backgroundKind: "none",
   backgroundImageId: null,
@@ -320,7 +329,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   editorFontSize: EDITOR_FONT_SIZE_DEFAULT,
   customInstructions: "",
   autostart: false,
-  windowVibrancy: true,
+  // Off by default: a translucent window keeps the compositor blending the
+  // whole frame every present. An explicitly stored choice (either value)
+  // always wins; only an absent key falls back to this.
+  windowVibrancy: false,
   restoreWindowState: true,
   autocompleteEnabled: false,
   autocompleteTrigger: "auto",
@@ -345,9 +357,11 @@ export const DEFAULT_PREFERENCES: Preferences = {
   vimMode: false,
   editorWordWrap: false,
   editorWordWrapColumn: EDITOR_WORD_WRAP_COLUMN_DEFAULT,
-  showHidden: false,
+  showHidden: true,
   explorerGitDecorations: true,
-  terminalWebglEnabled: true,
+  sourceControlAutoRefresh: true,
+  terminalRenderer: "auto",
+  terminalScreenReader: false,
   terminalCursorBlink: false,
   terminalCursorStyle: "bar",
   terminalFontFamily: "",
@@ -376,10 +390,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
 
 const store = new LazyStore(STORE_PATH, { defaults: {}, autoSave: 200 });
 
-// LazyStore.onChange only fires within the writing process. The settings
-// page lives in a separate webview, so writes there never reach the main
-// window's subscribers. Mirror every setter through a Tauri event so any
-// window can listen.
+// Broadcast after save so all windows, including the writer, see committed prefs.
 const PREFS_CHANGED_EVENT = "terax://prefs-changed";
 
 async function writePref<T>(key: string, value: T): Promise<void> {
@@ -394,12 +405,10 @@ export async function loadPreferences(): Promise<Preferences> {
   const entries = await store.entries();
   const map = new Map<string, unknown>(entries);
   const get = <T>(k: string): T | undefined => map.get(k) as T | undefined;
+  const autoRefresh = map.get(KEY_SOURCE_CONTROL_AUTO_REFRESH);
   return {
-    locale: (() => {
-      const value = get<unknown>(KEY_LOCALE);
-      return isLocale(value) ? value : DEFAULT_PREFERENCES.locale;
-    })(),
     theme: get<ThemePref>(KEY_THEME) ?? DEFAULT_PREFERENCES.theme,
+    locale: normalizeLocale(map.get(KEY_LOCALE)),
     themeId: get<string>(KEY_THEME_ID) ?? DEFAULT_PREFERENCES.themeId,
     backgroundKind:
       get<BackgroundKind>(KEY_BG_KIND) ?? DEFAULT_PREFERENCES.backgroundKind,
@@ -507,9 +516,13 @@ export async function loadPreferences(): Promise<Preferences> {
     explorerGitDecorations:
       get<boolean>(KEY_EXPLORER_GIT_DECORATIONS) ??
       DEFAULT_PREFERENCES.explorerGitDecorations,
-    terminalWebglEnabled:
-      get<boolean>(KEY_TERMINAL_WEBGL_ENABLED) ??
-      DEFAULT_PREFERENCES.terminalWebglEnabled,
+    sourceControlAutoRefresh:
+      typeof autoRefresh === "boolean"
+        ? autoRefresh
+        : DEFAULT_PREFERENCES.sourceControlAutoRefresh,
+    terminalRenderer:
+      get<string>(KEY_TERMINAL_RENDERER) === "webgl" ? "webgl" : "auto",
+    terminalScreenReader: get<boolean>(KEY_TERMINAL_SCREEN_READER) === true,
     terminalCursorBlink:
       get<boolean>(KEY_TERMINAL_CURSOR_BLINK) ??
       DEFAULT_PREFERENCES.terminalCursorBlink,
@@ -605,6 +618,11 @@ export async function setLspCustomServers(
 
 export async function setTheme(value: ThemePref): Promise<void> {
   await writePref(KEY_THEME, value);
+}
+
+export async function setLocale(value: Locale): Promise<void> {
+  if (!isLocale(value)) throw new TypeError("Invalid locale");
+  await writePref(KEY_LOCALE, value);
 }
 
 export async function setThemeId(value: string): Promise<void> {
@@ -801,8 +819,18 @@ export async function setExplorerGitDecorations(value: boolean): Promise<void> {
   await writePref(KEY_EXPLORER_GIT_DECORATIONS, value);
 }
 
-export async function setTerminalWebglEnabled(value: boolean): Promise<void> {
-  await writePref(KEY_TERMINAL_WEBGL_ENABLED, value);
+export async function setSourceControlAutoRefresh(value: boolean): Promise<void> {
+  await writePref(KEY_SOURCE_CONTROL_AUTO_REFRESH, value);
+}
+
+export async function setTerminalRenderer(
+  value: "auto" | "webgl",
+): Promise<void> {
+  await writePref(KEY_TERMINAL_RENDERER, value === "webgl" ? "webgl" : "auto");
+}
+
+export async function setTerminalScreenReader(value: boolean): Promise<void> {
+  await writePref(KEY_TERMINAL_SCREEN_READER, value);
 }
 
 export async function setTerminalCursorBlink(value: boolean): Promise<void> {
@@ -943,18 +971,10 @@ export async function setDefaultWorkspaceEnv(value: string): Promise<void> {
   await writePref(KEY_DEFAULT_WORKSPACE_ENV, value);
 }
 
-export async function setLocale(value: Locale): Promise<void> {
-  await writePref(KEY_LOCALE, value);
-}
-
 export async function setShortcuts(
   value: Record<ShortcutId, KeyBinding[]> | {},
 ): Promise<void> {
   await writePref(KEY_SHORTCUTS, value);
-}
-
-export async function resetShortcuts(): Promise<void> {
-  await writePref(KEY_SHORTCUTS, DEFAULT_PREFERENCES.shortcuts);
 }
 
 export type PrefKey = keyof Preferences;
@@ -964,8 +984,8 @@ export async function onPreferencesChange(
   cb: (key: PrefKey, value: unknown) => void,
 ): Promise<UnlistenFn> {
   const map: Record<string, PrefKey> = {
-    [KEY_LOCALE]: "locale",
     [KEY_THEME]: "theme",
+    [KEY_LOCALE]: "locale",
     [KEY_THEME_ID]: "themeId",
     [KEY_BG_KIND]: "backgroundKind",
     [KEY_BG_IMAGE_ID]: "backgroundImageId",
@@ -1003,7 +1023,9 @@ export async function onPreferencesChange(
     [KEY_EDITOR_WORD_WRAP_COLUMN]: "editorWordWrapColumn",
     [KEY_SHOW_HIDDEN]: "showHidden",
     [KEY_EXPLORER_GIT_DECORATIONS]: "explorerGitDecorations",
-    [KEY_TERMINAL_WEBGL_ENABLED]: "terminalWebglEnabled",
+    [KEY_SOURCE_CONTROL_AUTO_REFRESH]: "sourceControlAutoRefresh",
+    [KEY_TERMINAL_RENDERER]: "terminalRenderer",
+    [KEY_TERMINAL_SCREEN_READER]: "terminalScreenReader",
     [KEY_TERMINAL_CURSOR_BLINK]: "terminalCursorBlink",
     [KEY_TERMINAL_CURSOR_STYLE]: "terminalCursorStyle",
     [KEY_TERMINAL_FONT_FAMILY]: "terminalFontFamily",
@@ -1029,23 +1051,30 @@ export async function onPreferencesChange(
     [KEY_LSP_ACTIVATION]: "lspActivation",
     [KEY_LSP_CUSTOM_SERVERS]: "lspCustomServers",
   };
-  // Same-process writes still fire onChange immediately; cross-window writes
-  // arrive via the Tauri event emitted by writePref().
-  const unsubLocal = await store.onChange<unknown>((key, value) => {
+  const notify = (key: string, value: unknown) => {
     const mapped = map[key];
-    if (mapped) cb(mapped, value);
-  });
-  const unsubEvent = await listen<{ key: string; value: unknown }>(
-    PREFS_CHANGED_EVENT,
-    (e) => {
-      const mapped = map[e.payload.key];
-      if (mapped) cb(mapped, e.payload.value);
-    },
-  );
-  return () => {
-    unsubLocal();
-    unsubEvent();
+    if (mapped === "sourceControlAutoRefresh" && typeof value !== "boolean")
+      return;
+    if (mapped) cb(mapped, mapped === "locale" ? normalizeLocale(value) : value);
   };
+  const unsubLocal = await store.onChange<unknown>((key, value) => {
+    // The plugin broadcasts during set, before save can succeed.
+    if (key !== KEY_LOCALE && key !== KEY_SOURCE_CONTROL_AUTO_REFRESH)
+      notify(key, value);
+  });
+  try {
+    const unsubEvent = await listen<{ key: string; value: unknown }>(
+      PREFS_CHANGED_EVENT,
+      ({ payload }) => notify(payload.key, payload.value),
+    );
+    return () => {
+      unsubLocal();
+      unsubEvent();
+    };
+  } catch (error) {
+    unsubLocal();
+    throw error;
+  }
 }
 
 // API key changes are stored in OS keychain (not the prefs store),

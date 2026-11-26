@@ -1,7 +1,7 @@
 import { isMarkdownPath } from "@/lib/utils";
 import {
-  createAgentPanePlan,
   type AgentInstanceCount,
+  createAgentPanePlan,
 } from "@/modules/agents/lib/launcher";
 import {
   findLeafCwd,
@@ -18,7 +18,7 @@ import {
   splitLeaf,
   swapLeafInDirection,
 } from "@/modules/terminal/lib/panes";
-import { disposeSession } from "@/modules/terminal/lib/useTerminalSession";
+import { disposeSession } from "@/modules/terminal/lib/terminalSessionApi";
 import {
   useCallback,
   useEffect,
@@ -63,6 +63,7 @@ export type EditorTab = TabBase & {
    */
   preview: boolean;
   overrideLanguage?: string | null;
+  markdownView?: "rendered";
   markdownSplit?: boolean;
 };
 
@@ -145,7 +146,7 @@ export type TabPatch = Partial<{
   /** Empty string resets a terminal tab to its cwd-derived name. */
   customTitle: string;
   overrideLanguage: string | null;
-  markdownSplit: boolean;
+  markdownSplit?: boolean;
 }>;
 
 export type GitDiffOpenInput = {
@@ -186,6 +187,12 @@ export function planMarkdownTabOpen(
       tab.spaceId === spaceId &&
       tab.path.replace(/\\/g, "/") === pathKey,
   );
+  if (existing?.kind === "editor" && existing.preview) {
+    return {
+      tabs: tabs.map((tab) => tab.id === existing.id ? { ...existing, preview: false } : tab),
+      tabId: existing.id,
+    };
+  }
   if (existing) return { tabs, tabId: existing.id };
 
   const tabId = allocId();
@@ -194,17 +201,51 @@ export function planMarkdownTabOpen(
       ...tabs,
       {
         id: tabId,
-        kind: "editor",
+        kind: "markdown",
         spaceId,
         title: basename(path),
         path,
-        dirty: false,
-        preview: false,
-        overrideLanguage: null,
       },
     ],
     tabId,
   };
+}
+
+export function applyMarkdownView(
+  tabs: Tab[],
+  id: number,
+  mode: "rendered" | "raw",
+): Tab[] {
+  return tabs.map((tab) => {
+    if (
+      tab.id !== id ||
+      !isMarkdownPath((tab as { path?: string }).path ?? "")
+    )
+      return tab;
+
+    if (mode === "raw" && tab.kind === "markdown") {
+      return {
+        ...tab,
+        kind: "editor" as const,
+        dirty: false,
+        preview: false,
+        overrideLanguage:
+          (tab as { overrideLanguage?: string | null }).overrideLanguage ??
+          null,
+      };
+    }
+
+    if (tab.kind !== "editor") return tab;
+    if (mode === "rendered") {
+      if (tab.dirty) return tab;
+      return { ...tab, markdownView: "rendered" };
+    }
+
+    if (!tab.markdownView) return tab;
+    const next = { ...tab };
+    delete next.markdownView;
+    return next;
+  });
 }
 
 export function planFileTabOpen(
@@ -313,8 +354,7 @@ export function pickTabBySpaceIndex(
   return pool[idx];
 }
 
-// Next active after close, scoped to the closing tab's space. null = last tab of
-// its space, which callers treat as "refuse to close".
+// The caller decides whether closing the final tab leaves the space empty.
 export function nextActiveInSpace(
   tabs: Tab[],
   closingId: number,
@@ -385,6 +425,23 @@ export function planCloseOtherTabs(
   if (!anchor) return { closeIds: [], nextActiveId: activeId };
   const sameSpace = tabs.filter((t) => t.spaceId === anchor.spaceId);
   const closeIds = sameSpace.filter((t) => t.id !== anchorId).map((t) => t.id);
+  if (closeIds.length === 0) return { closeIds, nextActiveId: activeId };
+  return {
+    closeIds,
+    nextActiveId: closeIds.includes(activeId) ? anchorId : activeId,
+  };
+}
+
+export function planCloseTabsToLeft(
+  tabs: Tab[],
+  anchorId: number,
+  activeId: number,
+): CloseTabsPlan {
+  const anchor = tabs.find((t) => t.id === anchorId);
+  if (!anchor) return { closeIds: [], nextActiveId: activeId };
+  const sameSpace = tabs.filter((t) => t.spaceId === anchor.spaceId);
+  const idx = sameSpace.findIndex((t) => t.id === anchorId);
+  const closeIds = sameSpace.slice(0, idx).map((t) => t.id);
   if (closeIds.length === 0) return { closeIds, nextActiveId: activeId };
   return {
     closeIds,
@@ -576,8 +633,11 @@ export function planSpaceRemoval(
   return { tabs: next, disposeLeafIds, activeId };
 }
 
-export function useTabs(_initial?: Partial<TerminalTab>) {
-  const [tabs, setTabs] = useState<Tab[]>(() => []);
+export function useTabs(
+  _initial?: Partial<TerminalTab>,
+  canWarm?: (tab: Tab) => boolean,
+) {
+  const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeId, setActiveId] = useState(0);
   // Gates warming until boot resolves the restore, so no shell spawns before it.
   const [booted, setBooted] = useState(false);
@@ -596,13 +656,13 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
 
   // Activating a cold tab warms it: one choke point for every activation path.
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || !tabs.find((tab) => tab.id === activeId)?.cold) return;
     setTabs((curr) => {
       const t = curr.find((x) => x.id === activeId);
-      if (!t?.cold) return curr;
+      if (!t?.cold || (canWarm && !canWarm(t))) return curr;
       return curr.map((x) => (x.id === activeId ? { ...x, cold: false } : x));
     });
-  }, [activeId, booted]);
+  }, [activeId, booted, canWarm, tabs]);
 
   const allocId = useCallback(() => nextIdRef.current++, []);
 
@@ -989,43 +1049,20 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
 
   const setMarkdownView = useCallback(
     (id: number, mode: "rendered" | "raw") => {
-      setTabs((curr) =>
-        curr.map((t) => {
-          if (
-            t.id !== id ||
-            !isMarkdownPath((t as { path?: string }).path ?? "")
-          )
-            return t;
-          if (mode === "raw" && t.kind === "markdown") {
-            return {
-              ...t,
-              kind: "editor" as const,
-              dirty: false,
-              preview: false,
-              overrideLanguage:
-                (t as { overrideLanguage?: string | null }).overrideLanguage ??
-                null,
-            };
-          }
-          if (mode === "rendered" && t.kind === "editor") {
-            if (t.dirty) return t;
-            return {
-              id: t.id,
-              kind: "markdown" as const,
-              spaceId: t.spaceId,
-              cold: t.cold,
-              title: t.title,
-              path: t.path,
-              overrideLanguage: t.overrideLanguage ?? null,
-            };
-          }
-          return t;
-        }),
-      );
+      setTabs((curr) => applyMarkdownView(curr, id, mode));
     },
     [],
   );
 
+  const setMarkdownSplit = useCallback((id: number, enabled: boolean) => {
+    setTabs((current) =>
+      current.map((tab) =>
+        tab.id === id && tab.kind === "editor"
+          ? { ...tab, markdownSplit: enabled }
+          : tab,
+      ),
+    );
+  }, []);
   const openGitDiffTab = useCallback((input: GitDiffOpenInput, pin = false) => {
     const curr = tabsRef.current;
     const plan = planGitDiffOpen(
@@ -1071,10 +1108,12 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
       path: string;
       originalPath: string | null;
     }) => {
+      const spaceId = activeSpaceIdRef.current;
       const curr = tabsRef.current;
       const existing = curr.find(
         (t) =>
           t.kind === "git-commit-file" &&
+          t.spaceId === spaceId &&
           t.repoRoot === input.repoRoot &&
           t.sha === input.sha &&
           t.path === input.path,
@@ -1102,7 +1141,7 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
         {
           id,
           kind: "git-commit-file",
-          spaceId: activeSpaceIdRef.current,
+          spaceId,
           title,
           repoRoot: input.repoRoot,
           sha: input.sha,
@@ -1121,19 +1160,20 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
   );
 
   const closeTab = useCallback((id: number) => {
-    let toDispose: number[] = [];
-    setTabs((curr) => {
-      const fallback = nextActiveInSpace(curr, id, true);
-      if (fallback === null) return curr;
-      const target = curr.find((t) => t.id === id);
-      if (target?.kind === "terminal") {
-        toDispose = leafIds(target.paneTree);
-      }
-      const next = curr.filter((t) => t.id !== id);
-      setActiveId((active) => (id === active ? fallback : active));
-      return next;
-    });
-    for (const lid of toDispose) disposeSession(lid);
+    const curr = tabsRef.current;
+    const fallback = nextActiveInSpace(curr, id, true);
+    if (fallback === null) return;
+    const target = curr.find((tab) => tab.id === id);
+    const next = curr.filter((tab) => tab.id !== id);
+    tabsRef.current = next;
+    setTabs(next);
+    if (activeIdRef.current === id) {
+      activeIdRef.current = fallback;
+      setActiveId(fallback);
+    }
+    if (target?.kind === "terminal") {
+      for (const leaf of leafIds(target.paneTree)) disposeSession(leaf);
+    }
   }, []);
 
   const closeTabs = useCallback(
@@ -1179,6 +1219,7 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
           return {
             ...x,
             ...(patch.title !== undefined && { title: patch.title }),
+            ...(patch.path !== undefined && { path: patch.path }),
           };
         }
         // editor tab: auto-promote from preview the moment the file becomes dirty.
@@ -1194,9 +1235,6 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
           ...(patch.path !== undefined && { path: patch.path }),
           ...(patch.overrideLanguage !== undefined && {
             overrideLanguage: patch.overrideLanguage,
-          }),
-          ...(patch.markdownSplit !== undefined && {
-            markdownSplit: patch.markdownSplit,
           }),
         };
       }),
@@ -1284,9 +1322,8 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
       let newLeafId: number | null = null;
       setTabs((curr) =>
         curr.map((t) => {
-          if (t.id !== tabId || t.kind !== "terminal") return t;
+          if (t.id !== tabId || t.kind !== "terminal" || t.blocks) return t;
           if (leafIds(t.paneTree).length >= MAX_PANES_PER_TAB) return t;
-          if (t.blocks && t.paneTree.kind === "split" && t.paneTree.dir !== dir) return t;
           const splitId = nextIdRef.current++;
           const leafId = nextIdRef.current++;
           newLeafId = leafId;
@@ -1422,6 +1459,7 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
     newPreviewTab,
     newMarkdownTab,
     setMarkdownView,
+    setMarkdownSplit,
     openAiDiffTab,
     openGitDiffTab,
     openCommitHistoryTab,
@@ -1442,4 +1480,3 @@ export function useTabs(_initial?: Partial<TerminalTab>) {
     resetWorkspace,
   };
 }
-

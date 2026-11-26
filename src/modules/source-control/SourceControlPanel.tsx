@@ -36,19 +36,20 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { IS_MAC } from "@/lib/platform";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
-import { type GitBranchEntry, native } from "@/modules/ai/lib/native";
+import { type GitBranchEntry, type GitRepositorySnapshot, native } from "@/modules/ai/lib/native";
 import {
   copyToClipboard,
   revealInFinder,
 } from "@/modules/explorer/lib/contextActions";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { FileIcon } from "@/modules/explorer/FileIcon";
 import {
   COMPACT_CONTENT,
   COMPACT_ITEM,
 } from "@/modules/explorer/lib/menuItemClass";
 import { joinPath } from "@/modules/explorer/lib/useFileTree";
+import type { GitDiffTab } from "@/modules/tabs";
 import {
   AiContentGenerator02Icon,
   Alert02Icon,
@@ -60,9 +61,7 @@ import {
   Folder01Icon,
   FolderCloudIcon,
   FolderGitTwoIcon,
-  FolderTreeIcon,
   GitBranchIcon,
-  ListViewIcon,
   Refresh01Icon,
   RemoveSquareIcon,
   Tick02Icon,
@@ -73,6 +72,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -84,17 +84,63 @@ import {
   type SourceControlRepositoryTarget,
 } from "./repositoryTarget";
 import type { SourceControlSummary } from "./useSourceControl";
+import { commitActionFromKeyboard } from "./commitAction";
+import { gitChangeRows, gitChangesViewKey, useGitChangesLayout } from "./gitDiffFileNavigation";
 import {
   useSourceControlPanel,
   type CheckState,
   type SourceControlFileEntry,
 } from "./useSourceControlPanel";
+import {
+  nextExpandedRepository,
+  selectedRepositorySnapshot,
+  shouldShowRepositoryDetail,
+} from "./repositoryOverview";
+import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
+import { useRepositorySourceControl } from "./useRepositorySourceControl";
+
+export function sourceControlPanelCapabilityKey(
+  summary: SourceControlSummary,
+  env: Parameters<typeof workspaceScopeKey>[0],
+): string {
+  return `${summary.scopeIdentity ?? workspaceScopeKey(env)}\0${summary.actionsAllowed !== false}`;
+}
+
+export function sourceControlReadOnlySnapshot(
+  summary: SourceControlSummary,
+  snapshot: GitRepositorySnapshot | undefined,
+): SourceControlSummary {
+  if (!snapshot) return summary;
+  return {
+    ...summary,
+    repo: snapshot.repo,
+    status: snapshot.status,
+    hasRepo: true,
+    changedCount: snapshot.status.changedFiles.length,
+    upstream: snapshot.status.upstream ?? snapshot.repo.upstream ?? null,
+    ahead: snapshot.status.ahead,
+    behind: snapshot.status.behind,
+    isLoading: false,
+  };
+}
+
+
+export function sourceControlFixedTargetPending(input: {
+  actionsAllowed?: boolean;
+  target: SourceControlRepositoryTarget;
+  loadedContextPath: string | null;
+  loadedRepoRoot: string | null;
+  isLoading: boolean;
+}): boolean {
+  return input.actionsAllowed !== false && input.target.mode === "fixed" && repositoryTargetIsPending(input);
+}
+
 
 type Props = {
   open: boolean;
   sourceControl: SourceControlSummary;
-  onOpenGitGraph?: () => void;
-  onSelectRepository?: (path: string) => void;
+  activeDiff?: Pick<GitDiffTab, "repoRoot" | "path">;
+  onOpenGitGraph?: (repoRoot?: string) => void;
   onOpenDiff: (input: {
     path: string;
     repoRoot: string;
@@ -115,25 +161,14 @@ const ROW_HEIGHTS = {
   banner: 32,
   header: 30,
   entry: 30,
+  directory: 26,
 } as const;
 
 type RowDescriptor =
   | { kind: "banner-diverged"; key: string }
   | { kind: "list-header"; key: string; count: number }
-  | {
-      kind: "tree-directory";
-      key: string;
-      path: string;
-      depth: number;
-      expanded: boolean;
-    }
-  | {
-      kind: "entry";
-      key: string;
-      entry: SourceControlFileEntry;
-      depth?: number;
-      showPath?: boolean;
-    };
+  | { kind: "entry"; key: string; entry: SourceControlFileEntry; depth: number }
+  | { kind: "directory"; key: string; path: string; name: string; depth: number };
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -152,66 +187,8 @@ function entryPathLabel(entry: SourceControlFileEntry): string {
   return dirname(entry.path);
 }
 
-type ChangeTreeNode = {
-  directories: Map<string, ChangeTreeNode>;
-  files: SourceControlFileEntry[];
-};
-
-function buildTreeRows(
-  entries: SourceControlFileEntry[],
-  expandedDirs: Set<string>,
-): RowDescriptor[] {
-  const root: ChangeTreeNode = { directories: new Map(), files: [] };
-  for (const entry of entries) {
-    const parts = entry.path.replace(/[\\/]/g, "/").split("/").filter(Boolean);
-    let node = root;
-    for (const part of parts.slice(0, -1)) {
-      let child = node.directories.get(part);
-      if (!child) {
-        child = { directories: new Map(), files: [] };
-        node.directories.set(part, child);
-      }
-      node = child;
-    }
-    node.files.push(entry);
-  }
-  const rows: RowDescriptor[] = [];
-  const visit = (node: ChangeTreeNode, parentPath: string, depth: number) => {
-    const directories = [...node.directories.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    );
-    for (const [name, child] of directories) {
-      const path = parentPath ? `${parentPath}/${name}` : name;
-      const expanded = expandedDirs.has(path);
-      rows.push({
-        kind: "tree-directory",
-        key: `dir:${path}`,
-        path,
-        depth,
-        expanded,
-      });
-      if (expanded) visit(child, path, depth + 1);
-    }
-    for (const entry of [...node.files].sort((a, b) =>
-      a.path.localeCompare(b.path),
-    )) {
-      rows.push({
-        kind: "entry",
-        key: entry.key,
-        entry,
-        depth,
-        showPath: false,
-      });
-    }
-  };
-  visit(root, "", 0);
-  return rows;
-}
-function upstreamBadgeLabel(
-  upstream: string | null | undefined,
-  translate: (text: string) => string,
-): string {
-  if (!upstream) return translate("No upstream");
+function upstreamBadgeLabel(upstream: string | null | undefined): string {
+  if (!upstream) return "No upstream";
   return upstream;
 }
 
@@ -238,86 +215,6 @@ function checkboxValue(state: CheckState): boolean | "indeterminate" {
   return false;
 }
 
-function RepositoryPicker({
-  repositories,
-  selectedRepoRoot,
-  onSelectRepository,
-}: {
-  repositories: SourceControlSummary["repositories"];
-  selectedRepoRoot: string | null;
-  onSelectRepository?: (path: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const { tt } = useI18n();
-  const selected =
-    repositories.find(({ repo }) => repo.repoRoot === selectedRepoRoot) ??
-    repositories[0];
-  if (!selected) return null;
-  const name = basename(selected.repo.repoRoot);
-  const branch = selected.status.isDetached
-    ? "detached"
-    : selected.status.branch;
-  return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className="inline-flex min-w-0 max-w-[250px] cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none text-foreground hover:bg-foreground/10"
-        >
-          <HugeiconsIcon
-            icon={FolderGitTwoIcon}
-            size={12}
-            strokeWidth={1.9}
-            className="shrink-0 text-muted-foreground"
-          />
-          <span className="truncate">{name}</span>
-          <span className="text-muted-foreground/60">/</span>
-          <span className="max-w-32 truncate">{branch}</span>
-          <span className="text-muted-foreground/70">({repositories.length})</span>
-          <HugeiconsIcon
-            icon={ArrowDown01Icon}
-            size={11}
-            strokeWidth={1.8}
-            className="shrink-0 text-muted-foreground"
-          />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
-          {tt("Repositories")}
-        </DropdownMenuLabel>
-        <DropdownMenuGroup>
-          {repositories.map(({ repo, status }) => (
-            <DropdownMenuItem
-              key={repo.repoRoot}
-              className="flex cursor-pointer items-center gap-2 text-[12px]"
-              onSelect={() => {
-                onSelectRepository?.(repo.repoRoot);
-                setOpen(false);
-              }}
-            >
-              <span className="w-3.5 shrink-0">
-                {repo.repoRoot === selected.repo.repoRoot ? "✓" : ""}
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium">
-                  {basename(repo.repoRoot)}
-                </span>
-                <span
-                  className="truncate text-[10px] text-muted-foreground"
-                  title={repo.repoRoot}
-                >
-                  {status.isDetached ? tt("detached") : status.branch} ·{" "}
-                  {status.changedFiles.length} {tt("Changes")}
-                </span>
-              </div>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
 function BranchDropdown({
   repoRoot,
   repoLabel,
@@ -326,6 +223,7 @@ function BranchDropdown({
   onFollowRepositoryContext,
   onNavigateToPath,
   onRefresh,
+  isCurrent,
 }: {
   repoRoot: string | null;
   repoLabel: string;
@@ -334,6 +232,7 @@ function BranchDropdown({
   onFollowRepositoryContext: () => void;
   onNavigateToPath?: (path: string) => void;
   onRefresh: () => void;
+  isCurrent?: () => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranchEntry[]>([]);
@@ -345,7 +244,7 @@ function BranchDropdown({
 
   const loadBranches = useCallback(async () => {
     const id = ++requestRef.current;
-    if (!repoRoot) {
+    if (!repoRoot || isCurrent?.() === false) {
       setBranches([]);
       setError(null);
       setLoading(false);
@@ -366,7 +265,7 @@ function BranchDropdown({
         setLoading(false);
       }
     }
-  }, [repoRoot]);
+  }, [isCurrent, repoRoot]);
 
   useEffect(() => {
     if (open) {
@@ -376,7 +275,7 @@ function BranchDropdown({
 
   const handleCheckout = useCallback(
     async (branch: string) => {
-      if (!repoRoot || checkoutInFlight.current) return;
+      if (!repoRoot || isCurrent?.() === false || checkoutInFlight.current) return;
       checkoutInFlight.current = true;
       setCheckingOut(true);
       try {
@@ -391,7 +290,7 @@ function BranchDropdown({
         setCheckingOut(false);
       }
     },
-    [repoRoot, onRefresh],
+    [isCurrent, repoRoot, onRefresh],
   );
 
   const localBranches = useMemo(
@@ -408,7 +307,7 @@ function BranchDropdown({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          disabled={checkingOut}
+          disabled={checkingOut || !repoRoot}
           title={displayRepoRoot ?? repoLabel}
           className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md bg-foreground/5 px-2 py-1 text-[11.5px] font-medium leading-none text-foreground transition-colors hover:bg-foreground/10 disabled:cursor-default disabled:opacity-70"
         >
@@ -542,28 +441,165 @@ function BranchDropdown({
   );
 }
 
-export const SourceControlPanel = memo(function SourceControlPanel({
+function RepositoryOverview({
+  repositories,
+  selectedRoot,
+  onSelect,
+}: {
+  repositories: GitRepositorySnapshot[];
+  selectedRoot: string | null;
+  onSelect: (repoRoot: string) => void;
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const showDetails = shouldShowRepositoryDetail(repositories.length, expanded);
+  if (repositories.length < 2) return null;
+  return (
+    <section className="border-b border-border/60 px-3 py-2" aria-label="Repositories">
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        Repositories ({repositories.length})
+      </div>
+      <div className="space-y-1">
+        {repositories.map(({ repo, status }) => {
+          const isExpanded = expanded.has(repo.repoRoot);
+          const isSelected = selectedRoot === repo.repoRoot;
+          return (
+            <div key={repo.repoRoot} className="rounded border border-border/60">
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                className={`flex w-full items-center gap-2 px-2 py-1.5 text-left text-[11px] hover:bg-foreground/[0.045] ${isSelected ? "bg-foreground/[0.06]" : ""}`}
+                onClick={() => {
+                  setExpanded((current) =>
+                    nextExpandedRepository(current, repo.repoRoot),
+                  );
+                  onSelect(repo.repoRoot);
+                }}
+              >
+                <span className="w-3 text-muted-foreground">{isExpanded ? "▾" : "▸"}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {basename(repo.repoRoot)}
+                </span>
+                <span className="text-muted-foreground">
+                  {status.isDetached ? "detached" : status.branch}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {status.changedFiles.length}
+                </span>
+              </button>
+              {isExpanded && showDetails && (
+                <div className="border-t border-border/50 px-7 py-1.5 text-[10px] text-muted-foreground">
+                  <div className="truncate" title={repo.repoRoot}>{repo.repoRoot}</div>
+                  <div>
+                    {status.ahead > 0 ? `↑${status.ahead} ` : ""}
+                    {status.behind > 0 ? `↓${status.behind}` : ""}
+                    {!status.ahead && !status.behind ? "Up to date" : ""}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export const SourceControlPanel = memo(function SourceControlPanel(props: Props) {
+  const { sourceControl, repositoryTarget } = props;
+  const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
+  const stableScopeKey = sourceControl.scopeIdentity ?? workspaceScopeKey(workspaceEnv);
+  const [selectedRepoRoot, setSelectedRepoRoot] = useState<string | null>(null);
+  const [selectionScope, setSelectionScope] = useState(stableScopeKey);
+  const [draftOwner, setDraftOwner] = useState({ key: stableScopeKey, value: "" });
+  const stableScopeKeyRef = useRef(stableScopeKey);
+  stableScopeKeyRef.current = stableScopeKey;
+  const selectedRootForScope = selectionScope === stableScopeKey ? selectedRepoRoot : null;
+  const draftValue = draftOwner.key === stableScopeKey ? draftOwner.value : "";
+  const setDraftValue = useCallback((value: string) => {
+    setDraftOwner((current) => stableScopeKeyRef.current === stableScopeKey
+      ? { key: stableScopeKey, value }
+      : current);
+  }, [stableScopeKey]);
+  useLayoutEffect(() => {
+    if (selectionScope === stableScopeKey) return;
+    setSelectionScope(stableScopeKey);
+    setSelectedRepoRoot(null);
+  }, [selectionScope, stableScopeKey]);
+  useLayoutEffect(() => {
+    setDraftOwner((current) => current.key === stableScopeKey
+      ? current
+      : { key: stableScopeKey, value: "" });
+  }, [stableScopeKey]);
+  const repositorySnapshots = sourceControl.repositories;
+  const selectedSnapshot = selectedRepositorySnapshot(
+    repositorySnapshots,
+    repositoryTarget.mode === "fixed" ? repositoryTarget.repoRoot : selectedRootForScope,
+    repositoryTarget.mode === "fixed" ? null : (sourceControl.repo?.repoRoot ?? null),
+    repositoryTarget.mode !== "fixed" && (sourceControl.allowRepositoryFallback !== false || sourceControl.actionsAllowed === false),
+  );
+  const effectiveSelectedRoot = selectedSnapshot?.repo.repoRoot ?? null;
+  const repositorySourceControl = useRepositorySourceControl(
+    effectiveSelectedRoot ?? "",
+    selectedSnapshot,
+    repositorySnapshots,
+    sourceControl,
+  );
+  const fixedTargetPending = !selectedSnapshot && sourceControlFixedTargetPending({
+    actionsAllowed: sourceControl.actionsAllowed,
+    target: repositoryTarget,
+    loadedContextPath: sourceControl.contextPath,
+    loadedRepoRoot: sourceControl.repo?.repoRoot ?? null,
+    isLoading: sourceControl.isLoading,
+  });
+  const panelSourceControl = fixedTargetPending
+    ? { ...sourceControl, repo: null, status: null, hasRepo: false, actionsAllowed: false, isLoading: true }
+    : selectedSnapshot && sourceControl.actionsAllowed !== false
+      ? repositorySourceControl
+      : sourceControlReadOnlySnapshot(sourceControl, selectedSnapshot);
+  // 操作 hook 也有局部状态，新目标不能复用旧实例。
+  return <SourceControlPanelContent
+    key={`${stableScopeKey}\0${panelSourceControl.repo?.repoRoot ?? ""}`}
+    {...props}
+    panelSourceControl={panelSourceControl}
+    commitDraft={[draftValue, setDraftValue]}
+    selectedSnapshot={selectedSnapshot}
+    onSelectRepository={(repoRoot) => {
+      setSelectionScope(stableScopeKey);
+      setSelectedRepoRoot(repoRoot);
+    }}
+  />;
+});
+
+const SourceControlPanelContent = memo(function SourceControlPanelContent({
   open,
   sourceControl,
+  activeDiff,
   onOpenGitGraph,
-  onSelectRepository,
   onOpenDiff,
   onOpenFile,
   onNavigateToPath,
   repositoryTarget,
   onFollowRepositoryContext,
-}: Props) {
-  const { tt } = useI18n();
-  const scm = useSourceControlPanel(open, sourceControl, onOpenDiff);
+  panelSourceControl,
+  commitDraft,
+  selectedSnapshot,
+  onSelectRepository,
+}: Props & {
+  panelSourceControl: SourceControlSummary;
+  commitDraft: [string, (value: string) => void];
+  selectedSnapshot: GitRepositorySnapshot | undefined;
+  onSelectRepository: (repoRoot: string) => void;
+}) {
+  const { t } = useI18n();
+  const repositorySnapshots = sourceControl.repositories;
+  const effectiveSelectedRoot = selectedSnapshot?.repo.repoRoot ?? null;
+  const scm = useSourceControlPanel(open, panelSourceControl, onOpenDiff, commitDraft);
+  const actionsAllowed = panelSourceControl.actionsAllowed !== false;
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
-  const [changesView, setChangesView] = useState<"list" | "tree">("list");
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(
-    () => new Set(),
-  );
 
   useEffect(() => {
     return () => {
@@ -573,7 +609,8 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     };
   }, []);
 
-  const fixedTargetPending = repositoryTargetIsPending({
+  const fixedTargetPending = !selectedSnapshot && sourceControlFixedTargetPending({
+    actionsAllowed: sourceControl.actionsAllowed,
     target: repositoryTarget,
     loadedContextPath: sourceControl.contextPath,
     loadedRepoRoot: sourceControl.repo?.repoRoot ?? null,
@@ -588,8 +625,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [fixedTargetPending, scm.status]);
 
   const commitShortcut = IS_MAC ? "⌘↩" : "Ctrl+Enter";
+  const commitAndPushShortcut = IS_MAC ? "⇧⌘↩" : "Ctrl+Shift+Enter";
   const generateShortcut = IS_MAC ? "⌘G" : "Ctrl+G";
   const canCommit =
+    actionsAllowed &&
     scm.stagedEntries.length > 0 &&
     scm.commitMessage.trim().length > 0 &&
     !fixedTargetPending &&
@@ -612,43 +651,54 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       : pushHint;
   const stagedCount = scm.stagedEntries.length;
   const changedCount = scm.fileEntries.length;
-  const pushStatusLabel = upstreamBadgeLabel(scm.status?.upstream, tt);
+  const changesView = useGitChangesLayout((state) => state.layout);
+  const changeViewKey = gitChangesViewKey(panelSourceControl.scopeIdentity, scm.repo?.repoRoot ?? null);
+  const collapsedDirectories = useGitChangesLayout((state) => state.collapsed.get(changeViewKey));
+  const setChangesView = useGitChangesLayout((state) => state.setLayout);
+  const setCollapsed = useGitChangesLayout((state) => state.setCollapsed);
+  const toggleDirectory = (path: string) => {
+    const next = new Set(collapsedDirectories);
+    if (!next.delete(path)) next.add(path);
+    setCollapsed(changeViewKey, next);
+  };
+  const pushStatusLabel = upstreamBadgeLabel(scm.status?.upstream);
   const hasUpstream = !!scm.status?.upstream;
   const isDiverged =
     !!scm.status && scm.status.ahead > 0 && scm.status.behind > 0;
 
   const canPull =
+    actionsAllowed &&
     hasUpstream &&
     !!scm.status &&
     scm.status.behind > 0 &&
     !isDiverged &&
     !fixedTargetPending &&
     !scm.actionBusy &&
-    !sourceControl.busyAction;
+    !panelSourceControl.busyAction;
   const canFetch =
+    actionsAllowed &&
     hasUpstream &&
     !fixedTargetPending &&
     !scm.actionBusy &&
-    !sourceControl.busyAction;
+    !panelSourceControl.busyAction;
 
   const footerFeedback = useMemo(() => {
     if (scm.actionError)
       return { tone: "error", message: scm.actionError } as const;
     if (scm.remoteError)
       return { tone: "error", message: scm.remoteError } as const;
+    if (sourceControl.localError)
+      return { tone: "error", message: sourceControl.localError } as const;
     if (scm.actionMessage)
       return { tone: "success", message: scm.actionMessage } as const;
     return null;
-  }, [scm.actionError, scm.actionMessage, scm.remoteError]);
+  }, [scm.actionError, scm.actionMessage, scm.remoteError, sourceControl.localError]);
 
   const handleCommitShortcut = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (
-      event.key === "Enter" &&
-      (event.metaKey || event.ctrlKey) &&
-      canCommit
-    ) {
+    const action = commitActionFromKeyboard(event, canCommit && !event.nativeEvent.isComposing);
+    if (action) {
       event.preventDefault();
-      void scm.commit();
+      void scm.commit(action);
       return;
     }
     if (
@@ -675,12 +725,12 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [scm]);
 
   const handleFetch = useCallback(() => {
-    void sourceControl.runRemoteAction("fetch");
-  }, [sourceControl]);
+    void panelSourceControl.runRemoteAction("fetch");
+  }, [panelSourceControl]);
 
   const handlePull = useCallback(() => {
-    void sourceControl.runRemoteAction("pull");
-  }, [sourceControl]);
+    void panelSourceControl.runRemoteAction("pull");
+  }, [panelSourceControl]);
 
   const rows = useMemo<RowDescriptor[]>(() => {
     const result: RowDescriptor[] = [];
@@ -693,27 +743,14 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         key: "list-header",
         count: changedCount,
       });
-      result.push(
-        ...(changesView === "tree"
-          ? buildTreeRows(scm.fileEntries, expandedDirs)
-          : scm.fileEntries.map((entry) => ({
-              kind: "entry" as const,
-              key: entry.key,
-              entry,
-            }))),
-      );
+      for (const row of gitChangeRows(scm.fileEntries, changesView, collapsedDirectories)) {
+        result.push(row.kind === "directory"
+          ? { ...row, key: `dir:${row.path}` }
+          : { kind: "entry", key: row.file.key, entry: row.file, depth: row.depth });
+      }
     }
     return result;
-  }, [changedCount, changesView, expandedDirs, isDiverged, scm.fileEntries]);
-
-  const toggleDirectory = useCallback((path: string) => {
-    setExpandedDirs((current) => {
-      const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  }, []);
+  }, [changedCount, isDiverged, scm.fileEntries, changesView, collapsedDirectories]);
 
   const rowKeyToIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -745,10 +782,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           return ROW_HEIGHTS.banner;
         case "list-header":
           return ROW_HEIGHTS.header;
-        case "tree-directory":
-          return ROW_HEIGHTS.entry;
         case "entry":
           return ROW_HEIGHTS.entry;
+        case "directory":
+          return ROW_HEIGHTS.directory;
       }
     },
     [rows],
@@ -852,37 +889,30 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
   if (!open) return null;
 
-  const fetchBusy = sourceControl.busyAction === "fetch";
-  const pullBusy = sourceControl.busyAction === "pull";
+  const fetchBusy = panelSourceControl.busyAction === "fetch";
+  const pullBusy = panelSourceControl.busyAction === "pull";
 
   return (
     <TooltipProvider delayDuration={800} skipDelayDuration={300}>
       <aside className="flex h-full min-w-0 flex-col [contain:layout_style]">
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
           <div className="flex min-w-0 items-center gap-1.5">
-            {sourceControl.repositories.length > 1 ? (
-              <RepositoryPicker
-                repositories={sourceControl.repositories}
-                selectedRepoRoot={scm.repo?.repoRoot ?? null}
-                onSelectRepository={onSelectRepository}
-              />
-            ) : (
-              <BranchDropdown
-                repoRoot={
-                  fixedTargetPending ? null : (scm.repo?.repoRoot ?? null)
-                }
-                repoLabel={repoLabel}
-                displayRepoRoot={
-                  repositoryTarget.mode === "fixed"
-                    ? repositoryTarget.repoRoot
-                    : (scm.repo?.repoRoot ?? null)
-                }
-                repositoryTarget={repositoryTarget}
-                onFollowRepositoryContext={onFollowRepositoryContext}
-                onNavigateToPath={onNavigateToPath}
-                onRefresh={handleRefresh}
-              />
-            )}
+            <BranchDropdown
+              repoRoot={
+                !actionsAllowed || fixedTargetPending ? null : (scm.repo?.repoRoot ?? null)
+              }
+              repoLabel={repoLabel}
+              displayRepoRoot={
+                repositoryTarget.mode === "fixed"
+                  ? repositoryTarget.repoRoot
+                  : (scm.repo?.repoRoot ?? null)
+              }
+              repositoryTarget={repositoryTarget}
+              onFollowRepositoryContext={onFollowRepositoryContext}
+              onNavigateToPath={onNavigateToPath}
+              onRefresh={handleRefresh}
+              isCurrent={panelSourceControl.isCurrent}
+            />
             {scm.status && (scm.status.ahead > 0 || scm.status.behind > 0) ? (
               <div className="flex shrink-0 items-center gap-0.5 text-[10px] font-semibold tabular-nums leading-none text-muted-foreground">
                 {scm.status.ahead > 0 ? (
@@ -937,7 +967,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                   : isDiverged
                     ? "Branch diverged — resolve in terminal"
                     : !hasUpstream
-                      ? tt("No upstream configured")
+                      ? "No upstream configured"
                       : (scm.status?.behind ?? 0) === 0
                         ? "Already up to date"
                         : `Pull ${scm.status?.behind ?? 0} commits (fast-forward)`
@@ -976,10 +1006,27 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </div>
         </header>
 
+        <RepositoryOverview
+          repositories={repositorySnapshots}
+          selectedRoot={effectiveSelectedRoot}
+          onSelect={onSelectRepository}
+        />
+
+        {!actionsAllowed && panelSourceControl.disabledReason && scm.repo ? (
+          <div role="status" className="border-b border-border/50 px-3 py-2 text-[11px] text-muted-foreground">
+            {panelSourceControl.disabledReason}
+          </div>
+        ) : null}
+
         {onOpenGitGraph ? (
           <button
             type="button"
-            onClick={() => onOpenGitGraph()}
+            disabled={!actionsAllowed || !panelSourceControl.repo}
+            onClick={() => {
+              if (!actionsAllowed || panelSourceControl.isCurrent?.() === false) return;
+              const root = panelSourceControl.repo?.repoRoot;
+              if (root) onOpenGitGraph(root);
+            }}
             className="group flex shrink-0 cursor-pointer items-center gap-2 border-b border-border/40 px-3 py-2 text-left text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground"
           >
             <HugeiconsIcon
@@ -988,9 +1035,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               strokeWidth={1.85}
               className="shrink-0"
             />
-            <span className="flex-1 text-[12px] font-medium">
-              {tt("Commit Graph")}
-            </span>
+            <span className="flex-1 text-[12px] font-medium">Commit Graph</span>
             <HugeiconsIcon
               icon={ArrowRight01Icon}
               size={12}
@@ -1001,23 +1046,25 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         ) : null}
 
         {panelState === "loading" ? (
-          <PanelCenter title={tt("Loading repository")} />
+          <PanelCenter title="Loading repository" />
         ) : null}
 
         {panelState === "no-repo" ? (
           <PanelCenter
-            title={tt("No repository")}
-            body="The active workspace is not inside a Git repository."
+            title={sourceControl.actionsAllowed === false ? "Git actions unavailable" : "No repository"}
+            body={sourceControl.actionsAllowed === false
+              ? (sourceControl.disabledReason ?? "Git actions are unavailable in this context.")
+              : "The active workspace is not inside a Git repository."}
           />
         ) : null}
 
         {panelState === "error" ? (
           <PanelCenter
-            title={tt("Source control error")}
+            title="Source control error"
             body={scm.statusError ?? "Unknown source control error"}
             action={
               <Button size="sm" onClick={() => void scm.refresh()}>
-                {tt("Retry")}
+                Retry
               </Button>
             }
           />
@@ -1039,7 +1086,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                   value={scm.commitMessage}
                   onChange={(event) => scm.setCommitMessage(event.target.value)}
                   onKeyDown={handleCommitShortcut}
-                  placeholder={tt("Commit message")}
+                  placeholder="Commit message"
                   rows={3}
                   className={cn(
                     "min-h-[72px] border-border resize-none rounded-lg bg-transparent px-3 pb-7 pt-2.5 text-[12.5px] leading-snug shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0 focus:border-0",
@@ -1047,12 +1094,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                 />
                 <div className="pointer-events-none absolute inset-x-3 bottom-1.5 flex items-center justify-between p-1 gap-2 text-[10px] tabular-nums text-muted-foreground/55">
                   {scm.commitMessage.length > 0 ? (
-                    <span>
-                      {tt("Characters")}: {scm.commitMessage.length}
-                    </span>
+                    <span>Ch: {scm.commitMessage.length}</span>
                   ) : (
                     <span className="flex gap-2 items-center">
-                      {commitShortcut} <p>{tt("to commit")}</p>
+                      {commitShortcut} <p>to commit</p>
                     </span>
                   )}
                 </div>
@@ -1107,26 +1152,24 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                 />
                 <span className="truncate font-medium text-foreground/85">
                   {stagedCount === 0
-                    ? tt("Nothing staged")
-                    : `${stagedCount} ${stagedCount === 1 ? tt("file") : tt("files")} ${tt("staged")}`}
+                    ? "Nothing staged"
+                    : `${stagedCount} ${stagedCount === 1 ? "file" : "files"} staged`}
                 </span>
                 <span className="ml-auto shrink-0 truncate text-muted-foreground/65">
                   {pushStatusLabel}
                 </span>
               </div>
 
-              <div className="grid w-full grid-cols-2 gap-1.5">
+              <div className="flex w-full flex-wrap gap-1">
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       size="xs"
-                      className="h-7 cursor-pointer text-[11.5px] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11.5px] font-semibold tracking-tight shadow-sm disabled:cursor-not-allowed disabled:shadow-none"
                       disabled={!canCommit}
                       onClick={() => void scm.commit()}
                     >
-                      {scm.actionBusy === "commit"
-                        ? tt("Committing...")
-                        : tt("Commit")}
+                      {scm.actionBusy === "commit" ? "Committing…" : "Commit"}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent
@@ -1144,15 +1187,30 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                     <Button
                       size="xs"
                       variant="secondary"
-                      className="h-7 cursor-pointer text-[11.5px] font-medium disabled:cursor-not-allowed"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11px] font-medium disabled:cursor-not-allowed"
+                      disabled={!canCommit}
+                      onClick={() => void scm.commit("commit-and-push")}
+                      aria-label={t("git.commitAndPush")}
+                    >
+                      {t("git.commitAndPush")}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className={SOURCE_CONTROL_TOOLTIP_CLASS}>
+                    {commitDisabledReason ?? `${t("git.commitAndPush")} (${commitAndPushShortcut})`}
+                  </TooltipContent>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      className="h-7 flex-auto cursor-pointer px-2 text-[11.5px] font-medium disabled:cursor-not-allowed"
                       disabled={
                         !scm.canPush || fixedTargetPending || !!scm.actionBusy
                       }
                       onClick={() => void scm.push()}
                     >
-                      {scm.actionBusy === "push"
-                        ? tt("Pushing...")
-                        : tt("Push")}
+                      {scm.actionBusy === "push" ? "Pushing…" : "Push"}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent
@@ -1170,14 +1228,29 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               <CommitFeedback feedback={footerFeedback} />
             </div>
 
-            {scm.allClean ? (
+            {scm.status?.truncated && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("git.statusTruncated")}</p>}
+            {changedCount > 0 && (
+              <div className="flex shrink-0 flex-wrap gap-1 px-2 py-1">
+                <Button size="xs" variant={changesView === "tree" ? "secondary" : "ghost"} aria-pressed={changesView === "tree"}
+                  onClick={() => setChangesView("tree")}>{t("git.treeView")}</Button>
+                <Button size="xs" variant={changesView === "list" ? "secondary" : "ghost"} aria-pressed={changesView === "list"}
+                  onClick={() => setChangesView("list")}>{t("git.listView")}</Button>
+                {changesView === "tree" && scm.fileEntries.some((file) => file.path.replace(/\/$/, "").includes("/")) && <>
+                  <Button size="xs" variant="ghost" onClick={() => setCollapsed(changeViewKey, new Set())}>{t("git.expandAll")}</Button>
+                  <Button size="xs" variant="ghost" onClick={() => setCollapsed(changeViewKey, new Set(
+                    gitChangeRows(scm.fileEntries, "tree").flatMap((row) => row.kind === "directory" ? [row.path] : []),
+                  ))}>{t("git.collapseAll")}</Button>
+                </>}
+              </div>
+            )}
+            {scm.allClean && !scm.status?.truncated ? (
               <CleanTreeHint repoLabel={repoLabel} />
             ) : (
               <div
                 ref={containerRef}
                 tabIndex={0}
                 role="listbox"
-                aria-label={tt("Changed files")}
+                aria-label="Changed files"
                 aria-activedescendant={
                   focusedRowKey ? `scm-row-${focusedRowKey}` : undefined
                 }
@@ -1210,11 +1283,21 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                             transform: `translateY(${virtualRow.start}px)`,
                           }}
                         >
+                          {row.kind === "directory" ? (
+                            <button type="button" title={row.path} aria-expanded={!collapsedDirectories?.has(row.path)}
+                              className="flex h-full w-full items-center gap-1.5 text-left text-xs hover:bg-accent focus-visible:outline-ring"
+                              style={{ paddingInlineStart: 8 + Math.min(row.depth, 8) * 10 }}
+                              onClick={() => toggleDirectory(row.path)}>
+                              <HugeiconsIcon icon={collapsedDirectories?.has(row.path) ? ArrowRight01Icon : ArrowDown01Icon} size={12} aria-hidden />
+                              <span className="truncate">{row.name}</span>
+                            </button>
+                          ) : <div style={row.kind === "entry" && row.depth ? { paddingInlineStart: Math.min(row.depth, 8) * 10 } : undefined}>
                           <RowRenderer
                             row={row}
                             focused={focusedRowKey === row.key}
-                            selectedPath={scm.selected?.path ?? null}
+                            selectedPath={activeDiff?.repoRoot === scm.repo?.repoRoot ? activeDiff?.path ?? null : scm.selected?.path ?? null}
                             actionBusy={scm.actionBusy}
+                            readOnly={!actionsAllowed}
                             headerCheckState={scm.headerCheckState}
                             repoRoot={scm.repo?.repoRoot ?? null}
                             onFocusRow={setFocusedRowKey}
@@ -1223,10 +1306,8 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                             onToggleStageFile={scm.toggleStageFile}
                             onDiscardFile={scm.requestDiscardFile}
                             onOpenFile={onOpenFile}
-                            changesView={changesView}
-                            onSetChangesView={setChangesView}
-                            onToggleDirectory={toggleDirectory}
                           />
+                          </div>}
                         </div>
                       );
                     })}
@@ -1246,7 +1327,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tt("Discard changes?")}</AlertDialogTitle>
+            <AlertDialogTitle>Discard changes?</AlertDialogTitle>
             <AlertDialogDescription>
               {scm.pendingDiscard?.scope === "all"
                 ? `This will discard ${scm.pendingDiscard.label} and cannot be undone.`
@@ -1257,10 +1338,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => scm.cancelPendingDiscard()}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={() => void scm.confirmPendingDiscard()}>
-              {tt("Discard")}
+              Discard
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1312,10 +1393,11 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
 }
 
 type RowRendererProps = {
-  row: RowDescriptor;
+  row: Exclude<RowDescriptor, { kind: "directory" }>;
   focused: boolean;
   selectedPath: string | null;
   actionBusy: string | null;
+  readOnly: boolean;
   headerCheckState: CheckState;
   repoRoot: string | null;
   onFocusRow: (key: string | null) => void;
@@ -1324,9 +1406,6 @@ type RowRendererProps = {
   onToggleStageFile: (entry: SourceControlFileEntry) => Promise<void>;
   onDiscardFile: (entry: SourceControlFileEntry) => void;
   onOpenFile?: (absolutePath: string) => void;
-  changesView: "list" | "tree";
-  onSetChangesView: (view: "list" | "tree") => void;
-  onToggleDirectory: (path: string) => void;
 };
 
 const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
@@ -1336,8 +1415,6 @@ const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
       return <DivergedBanner />;
     case "list-header":
       return <ListHeader {...props} row={row} />;
-    case "tree-directory":
-      return <TreeDirectoryRow row={row} onToggle={props.onToggleDirectory} />;
     case "entry":
       return <EntryRow {...props} row={row} />;
   }
@@ -1365,58 +1442,26 @@ function DivergedBanner() {
 function ListHeader({
   row,
   actionBusy,
+  readOnly,
   headerCheckState,
   onToggleAll,
-  changesView,
-  onSetChangesView,
 }: RowRendererProps & {
   row: Extract<RowDescriptor, { kind: "list-header" }>;
 }) {
-  const { tt } = useI18n();
   return (
     <div className="flex h-7 items-center gap-2 px-3">
       <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
-        {tt("Changes")}
+        Changes
       </span>
       <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
         {row.count}
       </span>
-      <div className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md border border-border/50 p-0.5">
-        <button
-          type="button"
-          aria-label={tt("List view")}
-          title={tt("List view")}
-          onClick={() => onSetChangesView("list")}
-          className={cn(
-            "flex size-5 items-center justify-center rounded-sm",
-            changesView === "list"
-              ? "bg-foreground/10 text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <HugeiconsIcon icon={ListViewIcon} size={12} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          aria-label={tt("Tree view")}
-          title={tt("Tree view")}
-          onClick={() => onSetChangesView("tree")}
-          className={cn(
-            "flex size-5 items-center justify-center rounded-sm",
-            changesView === "tree"
-              ? "bg-foreground/10 text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <HugeiconsIcon icon={FolderTreeIcon} size={12} strokeWidth={1.8} />
-        </button>
-      </div>
       <label className="ml-auto flex shrink-0 cursor-pointer select-none items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground hover:text-foreground">
-        <span>{tt("All")}</span>
+        <span>All</span>
         <Checkbox
-          aria-label={tt("Stage all changes")}
+          aria-label="Stage all changes"
           checked={checkboxValue(headerCheckState)}
-          disabled={actionBusy !== null}
+          disabled={readOnly || actionBusy !== null}
           onCheckedChange={() => void onToggleAll()}
           className="size-3.5"
         />
@@ -1425,45 +1470,12 @@ function ListHeader({
   );
 }
 
-function TreeDirectoryRow({
-  row,
-  onToggle,
-}: {
-  row: Extract<RowDescriptor, { kind: "tree-directory" }>;
-  onToggle: (path: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={() => onToggle(row.path)}
-      className="flex h-[30px] w-full items-center gap-1.5 rounded-md px-2 text-left text-[12px] font-medium text-foreground/85 hover:bg-accent/35"
-      style={{ paddingLeft: 8 + row.depth * 14 }}
-    >
-      <HugeiconsIcon
-        icon={ArrowRight01Icon}
-        size={12}
-        strokeWidth={2}
-        className={cn(
-          "shrink-0 text-muted-foreground transition-transform",
-          row.expanded && "rotate-90",
-        )}
-      />
-      <HugeiconsIcon
-        icon={Folder01Icon}
-        size={14}
-        strokeWidth={1.75}
-        className="shrink-0 text-muted-foreground"
-      />
-      <span className="min-w-0 truncate">{basename(row.path)}</span>
-    </button>
-  );
-}
-
 const EntryRow = memo(function EntryRow({
   row,
   focused,
   selectedPath,
   actionBusy,
+  readOnly,
   repoRoot,
   onFocusRow,
   onSelectFile,
@@ -1473,25 +1485,23 @@ const EntryRow = memo(function EntryRow({
 }: RowRendererProps & {
   row: Extract<RowDescriptor, { kind: "entry" }>;
 }) {
-  const { tt } = useI18n();
+  const { t } = useI18n();
   const entry = row.entry;
   const isSelected = selectedPath === entry.path;
   const fileName = basename(entry.path);
-  const iconUrl = fileIconUrl(fileName);
-  const pathLabel = row.showPath === false ? "" : entryPathLabel(entry);
-  const rowDepth = row.depth ?? 0;
+  const pathLabel = entryPathLabel(entry);
   const showDiscard = entry.unstaged;
   const isStageBusy =
     actionBusy === `stage:${entry.path}` ||
     actionBusy === `unstage:${entry.path}`;
   const isDiscardBusy = actionBusy === `discard:${entry.path}`;
-  const disabled = actionBusy !== null;
+  const disabled = readOnly || actionBusy !== null;
 
   const absolutePath = repoRoot
     ? joinPath(repoRoot.replace(/\\/g, "/"), entry.path.replace(/\\/g, "/"))
     : null;
   const isDeleted = entry.statusCode === "D";
-  const revealLabel = IS_MAC ? "Reveal in Finder" : "Reveal in File Manager";
+  const revealLabel = t(IS_MAC ? "menu.reveal" : "menu.openInExplorer");
 
   return (
     <ContextMenu>
@@ -1524,18 +1534,14 @@ const EntryRow = memo(function EntryRow({
           />
           <button
             type="button"
+            disabled={readOnly}
             onClick={() => {
               onFocusRow(row.key);
               void onSelectFile(entry);
             }}
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-            style={{ paddingLeft: rowDepth * 14 }}
           >
-            {iconUrl ? (
-              <img src={iconUrl} alt="" className="size-4 shrink-0" />
-            ) : (
-              <span className="size-4 shrink-0" />
-            )}
+            <FileIcon name={fileName} className="size-4 shrink-0" />
             <div className="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
               <span
                 className={cn(
@@ -1597,19 +1603,20 @@ const EntryRow = memo(function EntryRow({
         {/* Open actions */}
         <ContextMenuItem
           className={COMPACT_ITEM}
+          disabled={readOnly}
           onSelect={() => {
             onFocusRow(row.key);
             void onSelectFile(entry);
           }}
         >
-          {tt("Open Diff")}
+          {t("menu.openDiff")}
         </ContextMenuItem>
         {!isDeleted && onOpenFile && absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => onOpenFile(absolutePath)}
           >
-            {tt("Open File")}
+            {t("menu.openFile")}
           </ContextMenuItem>
         ) : null}
 
@@ -1621,7 +1628,7 @@ const EntryRow = memo(function EntryRow({
           disabled={disabled}
           onSelect={() => void onToggleStageFile(entry)}
         >
-          {tt(entry.checkState === "checked" ? "Unstage" : "Stage")}
+          {t(entry.checkState === "checked" ? "menu.unstage" : "menu.stage")}
         </ContextMenuItem>
         {entry.unstaged ? (
           <ContextMenuItem
@@ -1630,7 +1637,7 @@ const EntryRow = memo(function EntryRow({
             disabled={disabled}
             onSelect={() => onDiscardFile(entry)}
           >
-            {tt("Discard Changes")}
+            {t("menu.discard")}
           </ContextMenuItem>
         ) : null}
 
@@ -1641,14 +1648,14 @@ const EntryRow = memo(function EntryRow({
           className={COMPACT_ITEM}
           onSelect={() => void copyToClipboard(entry.path.replace(/\\/g, "/"))}
         >
-          {tt("Copy Relative Path")}
+          {t("menu.copyRelative")}
         </ContextMenuItem>
         {absolutePath ? (
           <ContextMenuItem
             className={COMPACT_ITEM}
             onSelect={() => void copyToClipboard(absolutePath)}
           >
-            {tt("Copy Absolute Path")}
+            {t("menu.copyAbsolute")}
           </ContextMenuItem>
         ) : null}
 
@@ -1660,7 +1667,7 @@ const EntryRow = memo(function EntryRow({
               className={COMPACT_ITEM}
               onSelect={() => void revealInFinder(absolutePath)}
             >
-              {tt(revealLabel)}
+              {revealLabel}
             </ContextMenuItem>
           </>
         ) : null}
@@ -1741,11 +1748,11 @@ function CommitFeedback({
   return (
     <div
       className={cn(
-        "pointer-events-none absolute inset-x-3 top-[calc(100%-0.25rem)] z-20 flex min-w-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug shadow-lg shadow-black/15 backdrop-blur transition-all duration-200",
+        "pointer-events-none absolute inset-x-3 top-[calc(100%-0.25rem)] z-20 flex min-w-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug shadow-lg shadow-black/15 transition-all duration-200",
         isVisible ? "translate-y-0 opacity-100" : "-translate-y-1 opacity-0",
         isError
-          ? "border-destructive/30 bg-card/95 text-destructive"
-          : "border-border/70 bg-card/95 text-muted-foreground",
+          ? "border-destructive/30 bg-card text-destructive"
+          : "border-border/70 bg-card text-muted-foreground",
       )}
     >
       <span

@@ -4,17 +4,23 @@ type RootNode = { children: MarkdownNode[] };
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
     switch (character) {
-      case "&": return "&amp;";
-      case "<": return "&lt;";
-      case ">": return "&gt;";
-      case '"': return "&quot;";
-      default: return "&#39;";
+      case "&":
+        return "&amp;";
+      case "<":
+        return "&lt;";
+      case ">":
+        return "&gt;";
+      case '"':
+        return "&quot;";
+      default:
+        return "&#39;";
     }
   });
 }
 
 function renderTyporaExtensions(value: string): string | null {
-  const pattern = /==(\S(?:.*?\S)?)==|(?<!~)~([^~\n]+)~(?!~)|(?<!\^)\^([^\^\n]+)\^(?!\^)/g;
+  const pattern =
+    /==(\S(?:.*?\S)?)==|(?<!~)~([^~\n]+)~(?!~)|(?<!\^)\^([^\^\n]+)\^(?!\^)/g;
   let result = "";
   let cursor = 0;
   let matched = false;

@@ -1,49 +1,31 @@
-import { currentWorkspaceEnv } from "@/modules/workspace";
-import { invoke } from "@tauri-apps/api/core";
-import { useCallback } from "react";
-import { type AsyncQueryState, useAsyncQuery } from "./useAsyncQuery";
-
+import { useWorkspaceSearch } from "@/modules/search/lib/useWorkspaceSearch";
+import type { SearchHit, SearchScope } from "@/modules/search/types";
 export const CONTENT_SEARCH_MIN_QUERY = 2;
-const LIMIT = 80;
-const DEBOUNCE_MS = 140;
-
-export type ContentHit = {
-  path: string;
-  rel: string;
-  line: number;
-  text: string;
-};
-
-type GrepResponse = {
-  hits: ContentHit[];
-  truncated: boolean;
-  files_scanned: number;
-};
-
+export type ContentHit = SearchHit;
 export function useContentSearch(
-  root: string | null,
+  scope: SearchScope | null,
   term: string,
   enabled: boolean,
-): AsyncQueryState<ContentHit> {
-  const run = useCallback(
-    async (q: string): Promise<ContentHit[]> => {
-      if (!root) return [];
-      const res = await invoke<GrepResponse>("fs_grep_interactive", {
-        pattern: q,
-        root,
-        maxResults: LIMIT,
-        workspace: currentWorkspaceEnv(),
-      });
-      return res.hits;
-    },
-    [root],
-  );
-
-  return useAsyncQuery({
-    enabled: enabled && !!root,
-    term,
+  composing = false,
+) {
+  const state = useWorkspaceSearch({
+    scope,
+    query: term,
+    enabled,
+    composing,
+    consumer: "palette",
     minLength: CONTENT_SEARCH_MIN_QUERY,
-    debounceMs: DEBOUNCE_MS,
-    run,
+    debounceMs: 140,
+    maxResults: 80,
   });
+  return {
+    ...state,
+    results: state.response?.hits ?? [],
+    loading: state.status === "debouncing" || state.status === "searching",
+    error: state.errorCode,
+    partial: !!(state.response?.incomplete || state.response?.read_errors),
+    limited:
+      !!state.response &&
+      (state.response.truncated || state.response.hits.length >= 80),
+  };
 }

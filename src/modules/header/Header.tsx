@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
-import { useI18n } from "@/lib/i18n";
 import { WindowControls } from "@/components/WindowControls";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import { NotificationBell } from "@/modules/agents";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
@@ -37,6 +37,8 @@ type Props = {
   onNewGitGraph: () => void;
   onLaunchAgents: (request: AgentLaunchRequest) => void;
   onClose: (id: number) => void;
+  /** Chrome-style: close every tab to the left of the given tab. */
+  onCloseTabsToLeft: (id: number) => void;
   /** Chrome-style: close every tab to the right of the given tab. */
   onCloseTabsToRight: (id: number) => void;
   /** Chrome-style: close every tab except the given tab. */
@@ -72,6 +74,7 @@ export function Header({
   onNewGitGraph,
   onLaunchAgents,
   onClose,
+  onCloseTabsToLeft,
   onCloseTabsToRight,
   onCloseOtherTabs,
   onPin,
@@ -88,6 +91,9 @@ export function Header({
   searchRef,
 }: Props) {
   const { t } = useI18n();
+  const settingsLabel = t("header.settings");
+  const sidebarLabel = t("header.toggleSidebar");
+  const paletteLabel = t("header.commandPalette");
   const rootRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
 
@@ -108,7 +114,8 @@ export function Header({
       size="icon"
       className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
       onClick={onOpenSettings}
-      title={t("header.settings")}
+      title={settingsLabel}
+      aria-label={settingsLabel}
     >
       <HugeiconsIcon icon={Settings01Icon} size={15} strokeWidth={1.75} />
     </Button>
@@ -125,7 +132,8 @@ export function Header({
       <div className="flex shrink-0 items-center gap-0.5">
         <Button
           onClick={onToggleSidebar}
-          title={t("header.toggleSidebar")}
+          title={sidebarLabel}
+          aria-label={sidebarLabel}
           variant="ghost"
           size="icon-sm"
           className="shrink-0 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -137,7 +145,8 @@ export function Header({
           size="icon-sm"
           variant="ghost"
           onClick={onOpenCommandPalette}
-          title={t("header.commandPalette")}
+          title={paletteLabel}
+          aria-label={paletteLabel}
           className="shrink-0 gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <HugeiconsIcon icon={CommandIcon} size={14} strokeWidth={1.75} />
@@ -162,6 +171,12 @@ export function Header({
       <div
         className="flex min-w-0 flex-1 items-center gap-2"
         data-tauri-drag-region
+        onContextMenu={(e) => {
+          // Empty chrome falls through to WebKit Reload, which reloads the
+          // webview and pty_close_all's every shell (#1242). Per-tab menus
+          // still open: Radix handles the trigger before this bubbles.
+          e.preventDefault();
+        }}
       >
         {spaceSwitcher}
         <TabBar
@@ -176,6 +191,7 @@ export function Header({
           onNewGitGraph={onNewGitGraph}
           onLaunchAgents={onLaunchAgents}
           onClose={onClose}
+          onCloseTabsToLeft={onCloseTabsToLeft}
           onCloseTabsToRight={onCloseTabsToRight}
           onCloseOtherTabs={onCloseOtherTabs}
           onPin={onPin}

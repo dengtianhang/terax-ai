@@ -1,11 +1,11 @@
 import {
+  listenFileWritten,
   listenFsChanged,
   parentDir,
   watchAdd,
   watchRemove,
 } from "@/modules/explorer/lib/watch";
 import type { Tab } from "@/modules/tabs";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type RefObject, useEffect, useRef } from "react";
 import type { EditorPaneHandle } from "./EditorPane";
 
@@ -41,37 +41,42 @@ export function useEditorFileSync({ tabs, tabsRef, editorRefs }: Params) {
   }, [tabs, editorRefs]);
 
   useEffect(() => {
-    type FileWrittenPayload = { path: string; source?: string };
-    const unlistenPromise =
-      getCurrentWebviewWindow().listen<FileWrittenPayload>(
-        "fs:file-written",
-        (event) => {
-          if (event.payload.source === "editor") return;
-          const normalizedPath = event.payload.path.replace(/\\/g, "/");
-          const currentTabs = tabsRef.current;
-          for (const t of currentTabs) {
-            if (t.kind !== "editor") continue;
-            if (t.path.replace(/\\/g, "/") === normalizedPath) {
-              editorRefs.current.get(t.id)?.reload();
-            }
-          }
-        },
-      );
+    const unlistenPromise = listenFileWritten(({ path, source }) => {
+      if (source === "editor") return;
+      const normalizedPath = path.replace(/\\/g, "/");
+      for (const t of tabsRef.current) {
+        if (t.kind === "editor" && t.path.replace(/\\/g, "/") === normalizedPath) {
+          editorRefs.current.get(t.id)?.reload();
+        }
+      }
+    });
     return () => {
       void unlistenPromise.then((un) => un());
     };
   }, [tabsRef, editorRefs]);
 
   const editorWatchRef = useRef<Set<string>>(new Set());
+  const editorFilesRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const want = new Set<string>();
-    for (const t of tabs) if (t.kind === "editor") want.add(parentDir(t.path));
-    const prev = editorWatchRef.current;
-    const toAdd = [...want].filter((d) => !prev.has(d));
-    const toRemove = [...prev].filter((d) => !want.has(d));
-    watchAdd(toAdd);
-    watchRemove(toRemove);
-    editorWatchRef.current = want;
+    const wantDirs = new Set<string>();
+    const wantFiles = new Set<string>();
+    for (const t of tabs) {
+      if (t.kind !== "editor") continue;
+      wantDirs.add(parentDir(t.path));
+      wantFiles.add(t.path);
+    }
+    const prevDirs = editorWatchRef.current;
+    const prevFiles = editorFilesRef.current;
+    watchAdd(
+      [...wantDirs].filter((d) => !prevDirs.has(d)),
+      [...wantFiles].filter((f) => !prevFiles.has(f)),
+    );
+    watchRemove(
+      [...prevDirs].filter((d) => !wantDirs.has(d)),
+      [...prevFiles].filter((f) => !wantFiles.has(f)),
+    );
+    editorWatchRef.current = wantDirs;
+    editorFilesRef.current = wantFiles;
   }, [tabs]);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Tab } from "@/modules/tabs";
 import {
   type CommandPaletteActionContext,
@@ -40,6 +40,7 @@ function baseContext(
     splitPaneDown: noop,
     focusSearch: noop,
     focusExplorerSearch: noop,
+    openWorkspaceSearch: noop,
     toggleSidebar: noop,
     toggleHiddenFiles: noop,
     toggleAi: noop,
@@ -60,6 +61,14 @@ function reasonById(over: Partial<CommandPaletteActionContext>, id: string) {
 }
 
 describe("createCommandItems", () => {
+  it("新workspace命令执行侧栏回调且保留旧#内容命令", () => {
+    const openWorkspaceSearch = vi.fn();
+    const items = createCommandItems({ ...baseContext(), ...{ openWorkspaceSearch } });
+    const command = items.find(item => item.id === "workspace.search");
+    expect(command).toBeDefined(); command?.run?.();
+    expect(openWorkspaceSearch).toHaveBeenCalledOnce();
+    expect(items.find(item => item.id === "search.content")?.trailing).toBe("#");
+  });
   it("enables split on a terminal tab below the pane limit", () => {
     expect(reasonById({}, "pane.splitRight")).toBeUndefined();
     expect(reasonById({}, "pane.splitDown")).toBeUndefined();

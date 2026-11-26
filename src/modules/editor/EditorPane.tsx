@@ -1,8 +1,8 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { getCustomEndpointKey, getKey } from "@/modules/ai/lib/keyring";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
+import type { MarkdownBufferState } from "@/modules/markdown/markdownSplitState";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { currentWorkspaceEnv } from "@/modules/workspace";
 import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
@@ -15,9 +15,9 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, type ViewUpdate } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   forwardRef,
@@ -31,6 +31,7 @@ import {
   useState,
 } from "react";
 import { toast } from "sonner";
+import { EditorNavigationDiagnostics, EditorOccurrences } from "./EditorOccurrences";
 import {
   inlineCompletion,
   triggerInlineCompletion,
@@ -55,9 +56,11 @@ import {
   runExternalFormatter,
 } from "./lib/externalFormat";
 import { detectIndentUnit } from "./lib/indent";
+import { jumpToFileOccurrence } from "./lib/fileOccurrences";
 import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
+import { useSymbolNavigation } from "./lib/useSymbolNavigation";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
 
 initVimGlobals();
@@ -72,13 +75,17 @@ export type EditorPaneHandle = {
   focus: () => void;
   getSelection: () => string | null;
   getPath: () => string;
+  getBufferState: () => MarkdownBufferState;
+  getScrollElement: () => HTMLElement | null;
   /** Re-read the file from disk. Skips silently if the buffer is dirty. */
   reload: () => boolean;
   /** Move the cursor to a 1-based line and center it, once content is ready. */
-  gotoLine: (line: number, options?: { focus?: boolean }) => void;
+  gotoLine: (line: number, options?: { column?: number; focus?: boolean; isValid?: () => boolean }) => void;
   /** Apply CodeMirror's undo/redo commands. */
   undo: () => void;
   redo: () => void;
+  /** Persist the buffer (format-on-save + write), same as Mod+S / :w. */
+  save: () => Promise<void>;
   /** Request an AI ghost suggestion at the cursor. */
   triggerAiComplete: () => void;
   /** Open CodeMirror's completion popup. */
@@ -87,10 +94,12 @@ export type EditorPaneHandle = {
 
 type Props = {
   path: string;
+  active?: boolean;
   overrideLanguage?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
+  onBufferStateChange?: (state: MarkdownBufferState) => void;
+  onScrollElement?: (element: HTMLElement | null) => void;
   onSaved?: () => void;
-  onContentChange?: (content: string) => void;
   onClose?: () => void;
 };
 
@@ -104,26 +113,11 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function imageDataUrl(bytes: number[], mime: string): string {
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += chunkSize) {
-    binary += String.fromCharCode(...bytes.slice(index, index + chunkSize));
-  }
-  return `data:${mime};base64,${btoa(binary)}`;
-}
 // memo: EditorStack passes identity-stable props, so background editors
 // skip re-rendering entirely when App re-renders (terminal events, tab churn).
 export const EditorPane = memo(
   forwardRef<EditorPaneHandle, Props>(function EditorPane(props, ref) {
-    const {
-      path,
-      overrideLanguage,
-      onDirtyChange,
-      onSaved,
-      onContentChange,
-      onClose,
-    } = props;
+    const { path, active = true, overrideLanguage, onDirtyChange, onSaved, onClose, onBufferStateChange, onScrollElement } = props;
 
     const { doc, onChange, save, reload, adoptDiskText, openAnyway } =
       useDocument({
@@ -135,7 +129,37 @@ export const EditorPane = memo(
     const adoptDiskTextRef = useRef(adoptDiskText);
     adoptDiskTextRef.current = adoptDiskText;
     const cmRef = useRef<ReactCodeMirrorRef>(null);
-
+    const symbolNavigation = useSymbolNavigation(path, active, cmRef);
+    const symbolExtensions = symbolNavigation.extensions;
+    const scrollListenerRef = useRef(onScrollElement);
+    scrollListenerRef.current = onScrollElement;
+    useLayoutEffect(() => {
+      onScrollElement?.(doc.status === "ready" ? cmRef.current?.view?.scrollDOM ?? null : null);
+      return () => onScrollElement?.(null);
+    }, [doc.status, onScrollElement]);
+    const documentRef = useRef(doc);
+    documentRef.current = doc;
+    const bufferListenerRef = useRef(onBufferStateChange);
+    bufferListenerRef.current = onBufferStateChange;
+    const getBufferState = useCallback((): MarkdownBufferState => {
+      const state = documentRef.current;
+      return state.status === "ready"
+        ? { status: "ready", content: cmRef.current?.view?.state.doc.toString() ?? state.content }
+        : state;
+    }, []);
+    const publishBufferUpdate = useCallback((update: ViewUpdate) => {
+      if (update.docChanged) {
+        bufferListenerRef.current?.({ status: "ready", content: update.state.doc.toString() });
+      }
+    }, []);
+    useLayoutEffect(() => {
+      bufferListenerRef.current?.(doc.status === "ready"
+        ? { status: "ready", content: doc.content }
+        : doc);
+    }, [doc]);
+    useLayoutEffect(() => {
+      onBufferStateChange?.(getBufferState());
+    }, [getBufferState, onBufferStateChange]);
     const themeExt = useEditorThemeExt();
     const vimMode = usePreferencesStore((s) => s.vimMode);
     const wordWrapColumn = usePreferencesStore((s) =>
@@ -143,130 +167,7 @@ export const EditorPane = memo(
     );
     const languageRef = useRef<string | null>(null);
     const [langId, setLangId] = useState<string | null>(null);
-    const [mediaUrl, setMediaUrl] = useState<string | null>(null);
-    const [mediaError, setMediaError] = useState<string | null>(null);
-    const [imageFallbackUrl, setImageFallbackUrl] = useState<string | null>(
-      null,
-    );
-    const [mediaDiagnostics, setMediaDiagnostics] = useState<
-      Record<string, unknown>[]
-    >([]);
-    const [mediaDiagnosticsOpen, setMediaDiagnosticsOpen] = useState(false);
-    const reportMedia = useCallback((diagnostic: Record<string, unknown>) => {
-      setMediaDiagnostics((current) => [...current.slice(-7), diagnostic]);
-    }, []);
     const apiKeyRef = useRef<string | null>(null);
-    useEffect(() => {
-      if (doc.status !== "binary") {
-        setMediaUrl(null);
-        return;
-      }
-      const ext = path.split(".").pop()?.toLowerCase() ?? "";
-      const mime = {
-        png: "image/png",
-        jpg: "image/jpeg",
-        jpeg: "image/jpeg",
-        gif: "image/gif",
-        webp: "image/webp",
-        svg: "image/svg+xml",
-        ico: "image/x-icon",
-        mp4: "video/mp4",
-        webm: "video/webm",
-        ogg: "video/ogg",
-        mov: "video/quicktime",
-        mp3: "audio/mpeg",
-        wav: "audio/wav",
-        flac: "audio/flac",
-        aac: "audio/aac",
-        m4a: "audio/mp4",
-        pdf: "application/pdf",
-      }[ext];
-      if (!mime) {
-        setMediaUrl(null);
-        setMediaError(null);
-        return;
-      }
-      let objectUrl: string | null = null;
-      let cancelled = false;
-      setMediaUrl(null);
-      setMediaError(null);
-      setImageFallbackUrl(null);
-      setMediaDiagnostics([]);
-      setMediaDiagnosticsOpen(false);
-      const assetUrl = mime.startsWith("image/")
-        ? convertFileSrc(path, "asset")
-        : null;
-      if (assetUrl) reportMedia({ phase: "asset", path, mime, url: assetUrl });
-      void invoke<number[]>("fs_read_binary", {
-        path,
-        workspace: currentWorkspaceEnv(),
-      })
-        .then((bytes) => {
-          if (cancelled) return;
-          if (mime.startsWith("image/")) {
-            reportMedia({
-              phase: "ipc",
-              status: "loaded",
-              path,
-              mime,
-              byteLength: bytes.length,
-            });
-            return Promise.resolve(imageDataUrl(bytes, mime)).then(
-              (dataUrl) => {
-                if (!cancelled) setMediaUrl(dataUrl);
-              },
-            );
-          }
-          objectUrl = URL.createObjectURL(
-            new Blob([Uint8Array.from(bytes)], { type: mime }),
-          );
-          setMediaUrl(objectUrl);
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          const message =
-            error instanceof Error ? error.message : String(error);
-          console.error("Failed to load media preview", {
-            path,
-            mime,
-            message,
-          });
-          setMediaUrl(null);
-          if (mime.startsWith("image/") && assetUrl) {
-            setMediaUrl(assetUrl);
-            reportMedia({
-              phase: "ipc",
-              status: "failed",
-              path,
-              mime,
-              error: message,
-            });
-          } else {
-            setMediaError(message);
-          }
-        });
-      return () => {
-        cancelled = true;
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-      };
-    }, [doc.status, path, reportMedia]);
-
-    useEffect(() => {
-      if (doc.status !== "binary" && doc.status !== "toolarge") return;
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (
-          event.ctrlKey &&
-          event.shiftKey &&
-          event.altKey &&
-          event.code === "KeyD"
-        ) {
-          event.preventDefault();
-          setMediaDiagnosticsOpen((value) => !value);
-        }
-      };
-      window.addEventListener("keydown", onKeyDown);
-      return () => window.removeEventListener("keydown", onKeyDown);
-    }, [doc.status]);
 
     useEffect(() => {
       let cancelled = false;
@@ -318,8 +219,6 @@ export const EditorPane = memo(
     saveRef.current = save;
     const onSavedRef = useRef(onSaved);
     onSavedRef.current = onSaved;
-    const onContentChangeRef = useRef(onContentChange);
-    onContentChangeRef.current = onContentChange;
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
     const lspActiveRef = useRef(false);
@@ -357,11 +256,7 @@ export const EditorPane = memo(
       }
       // Snapshot before save: edits typed during the formatter round-trip
       // must not be clobbered by the disk read-back.
-      const contentAtSave = view?.state.doc.toString();
       const docAtSave = view?.state.doc;
-      if (contentAtSave !== undefined) {
-        onContentChangeRef.current?.(contentAtSave);
-      }
       const saved = await saveRef.current();
       if (!saved) return;
       if (prefs.editorFormatOnSave && formatter !== "lsp") {
@@ -382,10 +277,6 @@ export const EditorPane = memo(
           }
         }
       }
-      const latestContent = cmRef.current?.view?.state.doc.toString();
-      if (latestContent !== undefined) {
-        onContentChangeRef.current?.(latestContent);
-      }
       onSavedRef.current?.();
     }, []);
     const performSaveRef = useRef(performSave);
@@ -397,13 +288,19 @@ export const EditorPane = memo(
     const pendingLineRef = useRef<{
       path: string;
       line: number;
+      column?: number;
       focus: boolean;
+      isValid?: () => boolean;
     } | null>(null);
-    const pendingFocusRef = useRef<string | null>(null);
-    const statusRef = useRef(doc.status);
+    const navigationVersion = useRef(0);
     useLayoutEffect(() => {
-      statusRef.current = doc.status;
-    }, [doc.status]);
+      const ownerPath = path;
+      return () => {
+        navigationVersion.current++;
+        if (pendingLineRef.current?.path === ownerPath) pendingLineRef.current = null;
+      };
+    }, [path]);
+    const pendingFocusRef = useRef<string | null>(null);
 
     useEffect(() => {
       if (pendingLineRef.current?.path !== path) {
@@ -415,9 +312,10 @@ export const EditorPane = memo(
     }, [path]);
 
     const focusWhenRendered = useCallback(
-      (view: EditorView, targetPath: string) => {
+      (view: EditorView, targetPath: string, isValid?: () => boolean) => {
+        const version = navigationVersion.current;
         requestAnimationFrame(() => {
-          if (cmRef.current?.view === view && pathRef.current === targetPath) {
+          if (cmRef.current?.view === view && pathRef.current === targetPath && navigationVersion.current === version && (isValid?.() ?? true)) {
             view.focus();
           }
         });
@@ -425,37 +323,39 @@ export const EditorPane = memo(
       [],
     );
 
-    const applyPendingGoto = useCallback(() => {
-      const view = cmRef.current?.view;
+    const applyPendingGoto = useCallback((createdView?: EditorView) => {
+      const view = createdView ?? cmRef.current?.view;
       const pending = pendingLineRef.current;
-      if (!view || pending == null || statusRef.current !== "ready") return;
-      if (pending.path !== path) {
+      if (!view || pending == null || documentRef.current.status !== "ready") return;
+      if (pending.path !== pathRef.current || !(pending.isValid?.() ?? true)) {
         pendingLineRef.current = null;
         return;
       }
       const target = Math.max(1, Math.min(pending.line, view.state.doc.lines));
-      const at = view.state.doc.line(target).from;
+      const line = view.state.doc.line(target);
+      const at = Math.min(line.to, line.from + Math.max(0, (pending.column ?? 1) - 1));
       view.dispatch({
         selection: { anchor: at },
         effects: EditorView.scrollIntoView(at, { y: "center" }),
       });
-      if (pending.focus) focusWhenRendered(view, pending.path);
+      if (pending.focus) focusWhenRendered(view, pending.path, pending.isValid);
       pendingLineRef.current = null;
-    }, [focusWhenRendered, path]);
+    }, [focusWhenRendered]);
 
-    const applyPendingFocus = useCallback(() => {
-      const view = cmRef.current?.view;
+    const applyPendingFocus = useCallback((createdView?: EditorView) => {
+      const view = createdView ?? cmRef.current?.view;
       const pendingPath = pendingFocusRef.current;
-      if (!view || pendingPath === null || statusRef.current !== "ready")
+      if (!view || pendingPath === null || documentRef.current.status !== "ready")
         return;
       pendingFocusRef.current = null;
-      if (pendingPath === path) focusWhenRendered(view, pendingPath);
-    }, [focusWhenRendered, path]);
+      if (pendingPath === pathRef.current) focusWhenRendered(view, pendingPath);
+    }, [focusWhenRendered]);
 
-    useEffect(() => {
-      if (doc.status !== "ready") return;
-      onContentChangeRef.current?.(doc.content);
-    }, [doc]);
+    const publishScrollElement = useCallback((view: EditorView) => {
+      scrollListenerRef.current?.(view.scrollDOM);
+      applyPendingGoto(view);
+      applyPendingFocus(view);
+    }, [applyPendingGoto, applyPendingFocus]);
 
     useEffect(() => {
       if (doc.status !== "ready") return;
@@ -486,6 +386,7 @@ export const EditorPane = memo(
         ...buildSharedExtensions(),
         indentCompartment.of(DEFAULT_INDENT),
         languageCompartment.of([]),
+        ...symbolExtensions,
         lspCompartment.of([]),
         diagnosticsReporter(() => pathRef.current),
         // Before inlineCompletion so an open popup wins Tab over the ghost.
@@ -542,7 +443,7 @@ export const EditorPane = memo(
           { key: "Ctrl-g", run: gotoLine },
         ]),
       ],
-      [],
+      [symbolExtensions],
     );
 
     useEffect(() => {
@@ -594,12 +495,13 @@ export const EditorPane = memo(
       void resolveLanguage(resolvePath).catch(() => {});
     }, [path, overrideLanguage]);
 
+    const docSize = doc.status === "ready" ? doc.size : null;
     useEffect(() => {
       const ext =
         overrideLanguage || (path.split(".").pop()?.toLowerCase() ?? null);
       languageRef.current = ext;
-      if (doc.status !== "ready") return;
-      if (doc.size > SYNTAX_MAX_BYTES) {
+      if (docSize === null) return;
+      if (docSize > SYNTAX_MAX_BYTES) {
         setLangId(null);
         const view = cmRef.current?.view;
         view?.dispatch({ effects: languageCompartment.reconfigure([]) });
@@ -627,7 +529,7 @@ export const EditorPane = memo(
       return () => {
         cancelled = true;
       };
-    }, [path, doc.status, overrideLanguage]);
+    }, [path, doc, overrideLanguage]);
 
     useImperativeHandle(
       ref,
@@ -662,6 +564,8 @@ export const EditorPane = memo(
           if (view) openSearchPanel(view);
         },
         focus: () => {
+          navigationVersion.current++;
+          pendingLineRef.current = null;
           pendingFocusRef.current = path;
           applyPendingFocus();
         },
@@ -673,12 +577,18 @@ export const EditorPane = memo(
           return view.state.sliceDoc(from, to);
         },
         getPath: () => path,
+        getBufferState,
+        getScrollElement: () => cmRef.current?.view?.scrollDOM ?? null,
         reload: () => reloadRef.current(),
         gotoLine: (line: number, options) => {
+          navigationVersion.current++;
+          pendingFocusRef.current = null;
           pendingLineRef.current = {
             path,
             line,
+            column: options?.column,
             focus: options?.focus ?? true,
+            isValid: options?.isValid,
           };
           applyPendingGoto();
         },
@@ -690,6 +600,7 @@ export const EditorPane = memo(
           const view = cmRef.current?.view;
           if (view) redo(view);
         },
+        save: () => performSaveRef.current(),
         triggerAiComplete: () => {
           const view = cmRef.current?.view;
           if (view) triggerInlineCompletion(view);
@@ -701,7 +612,7 @@ export const EditorPane = memo(
           startCompletion(view);
         },
       }),
-      [path, applyPendingFocus, applyPendingGoto],
+      [path, applyPendingFocus, applyPendingGoto, getBufferState],
     );
 
     if (doc.status === "loading") {
@@ -734,93 +645,14 @@ export const EditorPane = memo(
       const isPdf = ext === "pdf";
 
       if (isImage || isVideo || isAudio || isPdf) {
-        const assetUrl = mediaUrl;
-        const mime =
-          {
-            png: "image/png",
-            jpg: "image/jpeg",
-            jpeg: "image/jpeg",
-            gif: "image/gif",
-            webp: "image/webp",
-            svg: "image/svg+xml",
-            ico: "image/x-icon",
-          }[ext] ?? "application/octet-stream";
+        const assetUrl = convertFileSrc(path);
         return (
           <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-4 overflow-auto">
-            {mediaDiagnosticsOpen && mediaDiagnostics.length > 0 && (
-              <details className="absolute right-3 top-3 z-10 max-w-[min(680px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-2 text-[11px] shadow-md">
-                <summary className="cursor-pointer text-foreground">
-                  Media diagnostics ({mediaDiagnostics.length})
-                </summary>
-                <button
-                  type="button"
-                  className="mt-2 rounded border border-border px-2 py-1 text-foreground"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(
-                      JSON.stringify(mediaDiagnostics, null, 2),
-                    )
-                  }
-                >
-                  Copy diagnostics
-                </button>
-                <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-all text-muted-foreground">
-                  {JSON.stringify(mediaDiagnostics, null, 2)}
-                </pre>
-              </details>
-            )}
             {isImage && (
               <img
-                src={imageFallbackUrl ?? assetUrl ?? undefined}
+                src={assetUrl}
+                loading="lazy"
                 decoding="async"
-                onLoad={(event) => {
-                  reportMedia({
-                    phase: "render",
-                    status: "loaded",
-                    path,
-                    mime,
-                    currentSrc: event.currentTarget.currentSrc,
-                    naturalWidth: event.currentTarget.naturalWidth,
-                    naturalHeight: event.currentTarget.naturalHeight,
-                  });
-                }}
-                onError={(event) => {
-                  if (imageFallbackUrl) return;
-                  reportMedia({
-                    phase: "render",
-                    status: "failed",
-                    path,
-                    mime,
-                    currentSrc: event.currentTarget.currentSrc,
-                    error: "asset image load failed; trying IPC data URL",
-                  });
-                  void invoke<number[]>("fs_read_binary", {
-                    path,
-                    workspace: currentWorkspaceEnv(),
-                  })
-                    .then((bytes) => {
-                      reportMedia({
-                        phase: "ipc",
-                        status: "loaded",
-                        path,
-                        mime,
-                        byteLength: bytes.length,
-                      });
-                      return Promise.resolve(imageDataUrl(bytes, mime));
-                    })
-                    .then((dataUrl) => setImageFallbackUrl(dataUrl))
-                    .catch((error: unknown) => {
-                      const message =
-                        error instanceof Error ? error.message : String(error);
-                      reportMedia({
-                        phase: "ipc",
-                        status: "failed",
-                        path,
-                        mime,
-                        error: message,
-                      });
-                      setMediaError(message);
-                    });
-                }}
                 className="max-w-full max-h-full object-contain rounded-md border border-border shadow-sm"
                 style={{
                   backgroundImage:
@@ -830,18 +662,13 @@ export const EditorPane = memo(
                 alt={path.split("/").pop()}
               />
             )}
-            {isImage && !imageFallbackUrl && mediaError && (
-              <div className="text-xs text-destructive">
-                图片预览失败：{mediaError}
-              </div>
-            )}
             {isVideo && (
               // biome-ignore lint/a11y/useMediaCaption: local media preview opens arbitrary files with no caption track
               <video
                 controls
                 preload="metadata"
                 className="max-w-full max-h-full"
-                src={assetUrl ?? undefined}
+                src={assetUrl}
               />
             )}
             {isAudio && (
@@ -850,12 +677,12 @@ export const EditorPane = memo(
                 controls
                 preload="metadata"
                 className="w-full max-w-md"
-                src={assetUrl ?? undefined}
+                src={assetUrl}
               />
             )}
             {isPdf && (
               <iframe
-                src={assetUrl ?? undefined}
+                src={assetUrl}
                 className="w-full h-full border-none"
                 title={path.split("/").pop()}
               />
@@ -864,8 +691,7 @@ export const EditorPane = memo(
         );
       }
 
-      const canForce =
-        doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
+      const canForce = doc.status === "toolarge" && doc.size <= FORCE_READ_LIMIT;
       return (
         <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
           <div className="text-sm text-foreground">
@@ -888,32 +714,47 @@ export const EditorPane = memo(
       );
     }
 
+    const occurrences = symbolNavigation.occurrences;
     return (
       <div className="flex h-full min-h-0 flex-col zoom-exempt">
-        <CodeMirror
-          ref={cmRef}
-          value={doc.content}
-          onChange={(next) => {
-            onChange(next);
-            onContentChangeRef.current?.(next);
-          }}
-          theme={themeExt}
-          extensions={extensions}
-          height="100%"
-          className="terax-code-editor flex-1 min-h-0 overflow-hidden"
-          basicSetup={{
-            lineNumbers: true,
-            highlightActiveLineGutter: true,
-            foldGutter: true,
-            bracketMatching: true,
-            closeBrackets: true,
-            autocompletion: true,
-            highlightActiveLine: true,
-            highlightSelectionMatches: true,
-            searchKeymap: true,
-            history: true,
-          }}
-        />
+        <div className="flex min-h-0 flex-1">
+          <CodeMirror
+            ref={cmRef}
+            value={doc.content}
+            onChange={onChange}
+            onUpdate={onBufferStateChange ? publishBufferUpdate : undefined}
+            onCreateEditor={publishScrollElement}
+            theme={themeExt}
+            extensions={extensions}
+            height="100%"
+            className="terax-code-editor flex-1 min-h-0 min-w-0 overflow-hidden"
+            basicSetup={{
+              lineNumbers: true,
+              highlightActiveLineGutter: true,
+              foldGutter: true,
+              bracketMatching: true,
+              closeBrackets: true,
+              autocompletion: true,
+              highlightActiveLine: true,
+              highlightSelectionMatches: true,
+              searchKeymap: true,
+            }}
+          />
+          {active && occurrences.status === "ready" && (
+            <EditorOccurrences
+              result={occurrences}
+              onJump={(hit) => {
+                const view = cmRef.current?.view;
+                if (view) jumpToFileOccurrence(view, occurrences, hit);
+              }}
+              onDefinition={() => symbolNavigation.lookupSelection("definition")}
+              onUsages={() => symbolNavigation.lookupSelection("usages")}
+            />
+          )}
+        </div>
+        {active && symbolNavigation.showDiagnostics && (
+          <EditorNavigationDiagnostics occurrences={occurrences} definition={symbolNavigation.diagnostic} />
+        )}
       </div>
     );
   }),

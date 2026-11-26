@@ -3,18 +3,22 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
-import type { SearchAddon } from "@xterm/addon-search";
-import { Fragment } from "react";
-import { useI18n } from "@/lib/i18n";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { HugeiconsIcon } from "@hugeicons/react";
+import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
+import { Fragment, useCallback, useEffect, useRef } from "react";
 import { useTerminalDropStore } from "./lib/dropStore";
 import { firstLeafSlotId, type PaneNode } from "./lib/panes";
+import {
+  beginTerminalResizeInteraction,
+  endTerminalResizeInteraction,
+} from "./lib/terminalResizeInteraction";
 import { TerminalPane, type TerminalPaneHandle } from "./TerminalPane";
 
 type LeafBundle = {
   setRef: (h: TerminalPaneHandle | null) => void;
-  onSearchReady: (leafId: number, addon: SearchAddon) => void;
+  onSearchReady: (leafId: number, addon: TerminalSearchController) => void;
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
 };
@@ -31,21 +35,38 @@ type Props = {
 };
 
 export function PaneTreeView(props: Props) {
+  const { t } = useI18n();
   const { node } = props;
-  const { tt } = useI18n();
   if (node.kind === "leaf") {
-    const { tabVisible, activeLeafId, blocks, onFocusLeaf, onClosePane, canClosePane, getBundle } = props;
+    const {
+      tabVisible,
+      activeLeafId,
+      blocks,
+      onFocusLeaf,
+      onClosePane,
+      canClosePane,
+      getBundle,
+    } = props;
     const focused = node.id === activeLeafId;
     const b = getBundle(node.id);
     return (
       <div
-        onMouseDownCapture={() => {
-          if (!focused) onFocusLeaf(node.id);
+        onMouseDownCapture={(event) => {
+          if (
+            !(event.target as HTMLElement).closest("[data-pane-close]") &&
+            !focused
+          ) {
+            onFocusLeaf(node.id);
+          }
         }}
-        // Catches focus from Tab, programmatic focus, or any path that
-        // skips mousedown — keeps activeLeafId in sync with DOM focus.
-        onFocus={() => {
-          if (!focused) onFocusLeaf(node.id);
+        // 关闭入口不切换活动 pane，终端内容的焦点仍同步到 activeLeafId。
+        onFocus={(event) => {
+          if (
+            !(event.target as HTMLElement).closest("[data-pane-close]") &&
+            !focused
+          ) {
+            onFocusLeaf(node.id);
+          }
         }}
         data-pane-leaf={node.id}
         className="group relative h-full w-full"
@@ -63,25 +84,25 @@ export function PaneTreeView(props: Props) {
         />
         <DropOverlay leafId={node.id} />
         {canClosePane && (
-        <button
-          type="button"
-          aria-label={tt("Close pane")}
-          title={tt("Close pane")}
-          onMouseDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onClosePane(node.id);
-          }}
-          className="absolute right-2 top-2 z-30 flex size-5 items-center justify-center rounded-full border border-foreground/15 bg-background/65 text-muted-foreground opacity-0 shadow-sm backdrop-blur-md transition-all duration-150 hover:border-destructive/35 hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/30"
-        >
-          <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={1.9} />
-        </button>
-        )}
-        {focused && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-20 rounded-[inherit] border-[0.5px] border-foreground/20 shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_10%,transparent),0_0_5px_color-mix(in_srgb,var(--foreground)_5%,transparent)]"
-          />
+          <button
+            type="button"
+            data-pane-close=""
+            aria-label={t("terminal.closePane")}
+            title={t("terminal.closePane")}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+            onKeyUp={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClosePane(node.id);
+            }}
+            className="absolute right-2 top-2 z-30 flex size-5 items-center justify-center rounded-full border border-foreground/15 bg-background text-muted-foreground opacity-0 shadow-sm transition-opacity duration-150 hover:border-destructive/35 hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/30"
+          >
+            <HugeiconsIcon icon={Cancel01Icon} size={11} strokeWidth={1.9} />
+          </button>
         )}
       </div>
     );
@@ -95,9 +116,7 @@ export function PaneTreeView(props: Props) {
         const slotId = firstLeafSlotId(child);
         return (
           <Fragment key={slotId}>
-            {i > 0 && (
-              <ResizableHandle className="bg-border/50 transition-colors duration-[var(--dur-fast)] after:w-3 hover:bg-border" />
-            )}
+            {i > 0 && <TerminalResizableHandle />}
             <ResizablePanel id={`pane-slot-${slotId}`} minSize="10%">
               <PaneTreeView {...props} node={child} />
             </ResizablePanel>
@@ -105,6 +124,58 @@ export function PaneTreeView(props: Props) {
         );
       })}
     </ResizablePanelGroup>
+  );
+}
+
+const RESIZE_KEYS = new Set([
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "End",
+  "Home",
+]);
+
+function TerminalResizableHandle() {
+  const interactionToken = useRef<object>({});
+  const removePointerListeners = useRef<(() => void) | null>(null);
+
+  const finish = useCallback(() => {
+    removePointerListeners.current?.();
+    removePointerListeners.current = null;
+    endTerminalResizeInteraction(interactionToken.current);
+  }, []);
+
+  const startPointerInteraction = useCallback(() => {
+    finish();
+    beginTerminalResizeInteraction(interactionToken.current);
+    const handlePointerEnd = () => finish();
+    window.addEventListener("pointerup", handlePointerEnd, true);
+    window.addEventListener("pointercancel", handlePointerEnd, true);
+    removePointerListeners.current = () => {
+      window.removeEventListener("pointerup", handlePointerEnd, true);
+      window.removeEventListener("pointercancel", handlePointerEnd, true);
+    };
+  }, [finish]);
+
+  useEffect(() => finish, [finish]);
+
+  return (
+    <ResizableHandle
+      className="bg-border/50 transition-colors duration-[var(--dur-fast)] after:w-3 hover:bg-border"
+      onPointerDownCapture={(event) => {
+        if (event.button === 0) startPointerInteraction();
+      }}
+      onKeyDownCapture={(event) => {
+        if (RESIZE_KEYS.has(event.key)) {
+          beginTerminalResizeInteraction(interactionToken.current);
+        }
+      }}
+      onKeyUpCapture={(event) => {
+        if (RESIZE_KEYS.has(event.key)) finish();
+      }}
+      onBlur={finish}
+    />
   );
 }
 

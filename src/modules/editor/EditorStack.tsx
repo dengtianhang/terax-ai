@@ -1,9 +1,11 @@
 import { cn, isMarkdownPath } from "@/lib/utils";
-import { MarkdownViewToggle } from "@/modules/markdown/MarkdownViewToggle";
-import type { EditorTab, MarkdownTab, Tab } from "@/modules/tabs";
+import { MarkdownViewToggle } from "@/modules/markdown";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { LOCAL_WORKSPACE, workspaceScopeKey } from "@/modules/workspace";
+import type { EditorTab, Tab } from "@/modules/tabs";
 import { useEffect, useRef, useState } from "react";
-import { EditorPane, type EditorPaneHandle } from "./EditorPane";
-import { MarkdownPreviewPaneLazy } from "@/modules/markdown/MarkdownPreviewPaneLazy";
+import type { EditorPaneHandle } from "./EditorPane";
+import { MarkdownSplitEditor } from "./MarkdownSplitEditor";
 
 type Props = {
   tabs: Tab[];
@@ -24,19 +26,14 @@ export function EditorStack({
   onSetMarkdownView,
   onSetMarkdownSplit,
 }: Props) {
+  const spaces = useSpaces((state) => state.spaces);
   const editors = tabs.filter(
-    (t): t is EditorTab | MarkdownTab =>
-      (t.kind === "editor" || t.kind === "markdown") && !t.cold,
+    (tab): tab is EditorTab => tab.kind === "editor" && !tab.cold,
   );
-
-  // Stable per-tab callbacks. Inline arrows in `ref` and `onDirtyChange`
-  // change identity every render, which makes React detach+reattach the ref
-  // callback and re-invoke `onDirtyChange`, triggering setState loops in
-  // the parent. Memoizing per id keeps each callback's identity stable.
   const registerRef = useRef(registerHandle);
   const dirtyRef = useRef(onDirtyChange);
   const closeRef = useRef(onCloseTab);
-
+  const [splitRoots, setSplitRoots] = useState<Set<number>>(() => new Set());
   useEffect(() => {
     registerRef.current = registerHandle;
   }, [registerHandle]);
@@ -48,60 +45,37 @@ export function EditorStack({
   }, [onCloseTab]);
 
   const refCallbacks = useRef(
-    new Map<number, (h: EditorPaneHandle | null) => void>(),
+    new Map<number, (handle: EditorPaneHandle | null) => void>(),
   );
   const dirtyCallbacks = useRef(new Map<number, (dirty: boolean) => void>());
   const closeCallbacks = useRef(new Map<number, () => void>());
-  const contentCallbacks = useRef(new Map<number, (content: string) => void>());
-  const [splitIds, setSplitIds] = useState<Set<number>>(() => new Set());
-  const [draftContents, setDraftContents] = useState<Map<number, string>>(
-    new Map(),
-  );
-  const splitRoots = useRef(new Map<number, HTMLDivElement>());
-
   const getRefCallback = (id: number) => {
-    let cb = refCallbacks.current.get(id);
-    if (!cb) {
-      cb = (h: EditorPaneHandle | null) => registerRef.current(id, h);
-      refCallbacks.current.set(id, cb);
+    let callback = refCallbacks.current.get(id);
+    if (!callback) {
+      callback = (handle) => registerRef.current(id, handle);
+      refCallbacks.current.set(id, callback);
     }
-    return cb;
+    return callback;
   };
   const getDirtyCallback = (id: number) => {
-    let cb = dirtyCallbacks.current.get(id);
-    if (!cb) {
-      cb = (dirty: boolean) => dirtyRef.current(id, dirty);
-      dirtyCallbacks.current.set(id, cb);
+    let callback = dirtyCallbacks.current.get(id);
+    if (!callback) {
+      callback = (dirty) => dirtyRef.current(id, dirty);
+      dirtyCallbacks.current.set(id, callback);
     }
-    return cb;
-  };
-  const getContentCallback = (id: number) => {
-    let cb = contentCallbacks.current.get(id);
-    if (!cb) {
-      cb = (content: string) => {
-        setDraftContents((current) => {
-          if (current.get(id) === content) return current;
-          const next = new Map(current);
-          next.set(id, content);
-          return next;
-        });
-      };
-      contentCallbacks.current.set(id, cb);
-    }
-    return cb;
+    return callback;
   };
   const getCloseCallback = (id: number) => {
-    let cb = closeCallbacks.current.get(id);
-    if (!cb) {
-      cb = () => closeRef.current(id);
-      closeCallbacks.current.set(id, cb);
+    let callback = closeCallbacks.current.get(id);
+    if (!callback) {
+      callback = () => closeRef.current(id);
+      closeCallbacks.current.set(id, callback);
     }
-    return cb;
+    return callback;
   };
 
-  // Drop callback entries for closed tabs to avoid unbounded growth.
   useEffect(() => {
-    const live = new Set(editors.map((t) => t.id));
+    const live = new Set(editors.map((tab) => tab.id));
     for (const id of refCallbacks.current.keys()) {
       if (!live.has(id)) refCallbacks.current.delete(id);
     }
@@ -111,162 +85,73 @@ export function EditorStack({
     for (const id of closeCallbacks.current.keys()) {
       if (!live.has(id)) closeCallbacks.current.delete(id);
     }
-    for (const id of contentCallbacks.current.keys()) {
-      if (!live.has(id)) contentCallbacks.current.delete(id);
-    }
-    setDraftContents((current) => {
-      const next = new Map([...current].filter(([id]) => live.has(id)));
+    setSplitRoots((current) => {
+      const next = new Set([...current].filter((id) => live.has(id)));
       return next.size === current.size ? current : next;
     });
   }, [editors]);
 
-  useEffect(() => {
-    const cleanups: (() => void)[] = [];
-    const observers: MutationObserver[] = [];
-    const bindRoot = (root: HTMLDivElement) => {
-      let cleanup: (() => void) | undefined;
-      const bind = () => {
-        if (cleanup) return;
-        const editorScroller = root.querySelector<HTMLElement>(".cm-scroller");
-        const previewScroller = root.querySelector<HTMLElement>("[data-markdown-preview-scroll]");
-        if (!editorScroller || !previewScroller) return;
-
-        let syncing = false;
-        const syncScroll = (source: HTMLElement, target: HTMLElement) => {
-          if (syncing) return;
-          const sourceMax = Math.max(0, source.scrollHeight - source.clientHeight);
-          const targetMax = Math.max(0, target.scrollHeight - target.clientHeight);
-          const ratio = sourceMax > 0 ? source.scrollTop / sourceMax : 0;
-          syncing = true;
-          target.scrollTop = ratio * targetMax;
-          requestAnimationFrame(() => {
-            syncing = false;
-          });
-        };
-        const onEditorScroll = () => syncScroll(editorScroller, previewScroller);
-        const onPreviewScroll = () => syncScroll(previewScroller, editorScroller);
-        editorScroller.addEventListener("scroll", onEditorScroll, { passive: true });
-        previewScroller.addEventListener("scroll", onPreviewScroll, { passive: true });
-        cleanup = () => {
-          editorScroller.removeEventListener("scroll", onEditorScroll);
-          previewScroller.removeEventListener("scroll", onPreviewScroll);
-        };
-        cleanups.push(cleanup);
-      };
-      bind();
-      const observer = new MutationObserver(bind);
-      observer.observe(root, { childList: true, subtree: true });
-      observers.push(observer);
-    };
-    for (const root of splitRoots.current.values()) bindRoot(root);
-    return () => {
-      observers.forEach((observer) => observer.disconnect());
-      cleanups.forEach((cleanup) => {
-        cleanup();
-      });
-    };
-  })
-
   if (editors.length === 0) return null;
   return (
     <div className="relative h-full w-full">
-      {editors.map((t) => {
-        const visible = t.id === activeId;
-        const markdown = isMarkdownPath(t.path);
-        const split =
-          markdown &&
-          t.kind === "editor" &&
-          (t.markdownSplit === true || splitIds.has(t.id));
-        const dirty = t.kind === "editor" && t.dirty;
+      {editors.map((tab) => {
+        const visible = tab.id === activeId;
+        const markdown = isMarkdownPath(tab.path);
+        const rendered = markdown && tab.markdownView === "rendered";
+        const split = markdown && tab.markdownSplit === true;
         const setMode = (mode: "rendered" | "raw" | "split") => {
           if (mode === "split") {
-            if (!dirty) {
-              setSplitIds((current) => new Set(current).add(t.id));
-              if (t.kind === "markdown") onSetMarkdownView(t.id, "raw");
-              onSetMarkdownSplit(t.id, true);
+            if (!tab.dirty) {
+              if (rendered) onSetMarkdownView(tab.id, "raw");
+              setSplitRoots((current) => new Set(current).add(tab.id));
+              onSetMarkdownSplit(tab.id, true);
             }
             return;
           }
-          if (split) {
-            setSplitIds((current) => {
+          if (mode === "rendered" && tab.dirty) return;
+          if (split || splitRoots.has(tab.id)) {
+            setSplitRoots((current) => {
               const next = new Set(current);
-              next.delete(t.id);
+              next.delete(tab.id);
               return next;
             });
-            onSetMarkdownSplit(t.id, false);
+            onSetMarkdownSplit(tab.id, false);
           }
-          onSetMarkdownView(t.id, mode);
+          onSetMarkdownView(tab.id, mode);
         };
+        const splitActive = !rendered && (split || splitRoots.has(tab.id));
         return (
           <div
-            key={t.id}
+            key={tab.id}
             className={cn(
               "absolute inset-0",
               !visible && "invisible pointer-events-none",
             )}
             aria-hidden={!visible}
           >
-            <div
-              ref={(element) => {
-                if (element) splitRoots.current.set(t.id, element);
-                else splitRoots.current.delete(t.id);
-              }}
-              className="relative h-full overflow-hidden bg-background"
-            >
+            <div className="relative h-full overflow-hidden bg-background">
               {markdown && (
                 <MarkdownViewToggle
-                  mode={
-                    split ? "split" : t.kind === "markdown" ? "rendered" : "raw"
-                  }
+                  mode={rendered ? "rendered" : splitActive ? "split" : "raw"}
                   onChange={setMode}
                   showSplit
-                  splitDisabled={dirty}
+                  splitDisabled={tab.dirty}
                   splitHint="保存文件后才能开启分栏"
-                  renderedDisabled={dirty}
+                  renderedDisabled={tab.dirty}
                   renderedHint="保存文件后才能切换到视图"
                 />
               )}
-              <div className="relative h-full overflow-hidden">
-                <div
-                  className={cn(
-                    "h-full",
-                    t.kind === "markdown" && "invisible pointer-events-none",
-                  )}
-                  style={{ width: split ? "50%" : "100%" }}
-                >
-                  <EditorPane
-                    ref={getRefCallback(t.id)}
-                    path={t.path}
-                    overrideLanguage={
-                      t.kind === "editor" ? t.overrideLanguage : undefined
-                    }
-                    onDirtyChange={getDirtyCallback(t.id)}
-                    onContentChange={
-                      markdown ? getContentCallback(t.id) : undefined
-                    }
-                    onClose={getCloseCallback(t.id)}
-                  />
-                </div>
-                {(split || t.kind === "markdown") && (
-                  <div
-                    className="absolute inset-y-0 right-0 overflow-hidden"
-                    data-markdown-preview-pane
-                    style={{ width: split ? "50%" : "100%" }}
-                  >
-                    <MarkdownPreviewPaneLazy
-                      path={t.path}
-                      visible={visible}
-                      content={
-                        draftContents.has(t.id)
-                          ? draftContents.get(t.id)
-                          : undefined
-                      }
-                      onSetView={() => undefined}
-                      showViewToggle={false}
-                    />
-                  </div>
-                )}
-              </div>
+              <MarkdownSplitEditor
+                key={JSON.stringify([tab.id, tab.spaceId, tab.path, workspaceScopeKey(spaces.find((space) => space.id === tab.spaceId)?.env ?? LOCAL_WORKSPACE)])}
+                path={tab.path}
+                overrideLanguage={tab.overrideLanguage}
+                split={splitActive}
+                rendered={rendered}
+                visible={visible}
+                registerHandle={getRefCallback(tab.id)}
+                onDirtyChange={getDirtyCallback(tab.id)}
+                onClose={getCloseCallback(tab.id)}
+              />
             </div>
           </div>
         );

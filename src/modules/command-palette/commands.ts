@@ -51,6 +51,7 @@ export type CommandPaletteActionContext = {
   splitPaneDown: () => void;
   focusSearch: () => void;
   focusExplorerSearch: () => void;
+  openWorkspaceSearch: () => void;
   toggleSidebar: () => void;
   toggleHiddenFiles: () => void;
   toggleAi: () => void;
@@ -227,6 +228,15 @@ export function createCommandItems(
       icon: SourceCodeIcon,
       shortcutId: "pane.source",
       run: ctx.toggleSourceControl,
+    },
+    {
+      id: "workspace.search",
+      title: "Search saved files in workspace",
+      group: "Search",
+      keywords: ["content", "text", "sidebar", "project"],
+      icon: FileSearchIcon,
+      shortcutId: "workspace.search",
+      run: ctx.openWorkspaceSearch,
     },
     {
       id: "search.content",

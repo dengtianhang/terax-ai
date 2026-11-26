@@ -1,9 +1,10 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { useI18n } from "@/lib/i18n";
+import { WindowActivityBridge } from "@/modules/theme";
 import {
   AiScanIcon,
   InformationCircleIcon,
@@ -26,44 +27,37 @@ import { ThemesSection } from "./sections/ThemesSection";
 
 const TABS: {
   id: SettingsTab;
-  label: string;
   icon: typeof Settings01Icon;
   component: () => JSX.Element;
 }[] = [
   {
     id: "general",
-    label: "General",
     icon: Settings01Icon,
     component: GeneralSection,
   },
   {
     id: "editor",
-    label: "Editor",
     icon: SourceCodeIcon,
     component: EditorSection,
   },
   {
     id: "themes",
-    label: "Themes",
     icon: PaintBoardIcon,
     component: ThemesSection,
   },
   {
     id: "shortcuts",
-    label: "Shortcuts",
     icon: KeyboardIcon,
     component: ShortcutsSection,
   },
-  { id: "models", label: "Models", icon: AiScanIcon, component: ModelsSection },
+  { id: "models", icon: AiScanIcon, component: ModelsSection },
   {
     id: "agents",
-    label: "Agents",
     icon: UserMultiple02Icon,
     component: AgentsSection,
   },
   {
     id: "about",
-    label: "About",
     icon: InformationCircleIcon,
     component: AboutSection,
   },
@@ -93,22 +87,11 @@ export function SettingsApp() {
   const { t } = useI18n();
   const [active, setActive] = useState<SettingsTab>(readInitialTab);
   const init = usePreferencesStore((s) => s.init);
-  const ActiveSection = TABS.find((tab) => tab.id === active)?.component;
+  const ActiveSection = TABS.find((t) => t.id === active)?.component;
 
   useEffect(() => {
     void init();
   }, [init]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      void getCurrentWebviewWindow().close();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
 
   useEffect(() => {
     const apply = (detail: string) => {
@@ -152,15 +135,14 @@ export function SettingsApp() {
                 className="h-6 gap-1.5 px-2.5 text-[11.5px]"
               >
                 <HugeiconsIcon icon={tab.icon} size={12} strokeWidth={1.75} />
-                <span>
-                  {t(`settings.${tab.id}` as Parameters<typeof t>[0])}
-                </span>
+                <span>{t(`settingsTab.${tab.id}`)}</span>
               </TabsTrigger>
             ))}
           </TabsList>
         </Tabs>
         {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
       </header>
+      <WindowActivityBridge />
 
       <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">

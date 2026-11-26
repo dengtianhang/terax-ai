@@ -1,5 +1,13 @@
 use serde_json::{json, Value};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+mod windows_console;
+
+#[cfg(windows)]
+pub(crate) const CONSOLE_OWNER_PID_ENV: &str = "TERAX_CONSOLE_OWNER_PID";
+
 // How a given agent's hook delivers our OSC 777 marker into the terminal.
 #[derive(Clone, Copy)]
 enum Delivery {
@@ -98,60 +106,63 @@ fn find(agent: &str) -> Result<&'static AgentSpec, String> {
         .ok_or_else(|| format!("unknown agent {agent}"))
 }
 
-fn hook_command(spec: &AgentSpec, event: &str) -> String {
+fn hook_command(spec: &AgentSpec, event: &str) -> Result<String, String> {
     match spec.delivery {
-        Delivery::TerminalSequence => format!(
+        Delivery::TerminalSequence => Ok(format!(
             r#"[ -n "$TERAX_TERMINAL" ] && printf '{{"terminalSequence":"\\u001b]777;notify;Terax;{event}\\u0007"}}' || true"#
-        ),
+        )),
         Delivery::Osc => osc_command(spec.agent, event),
     }
 }
 
 // Marker to the tty, then `{}` on stdout: Codex/Gemini require a JSON no-op.
 #[cfg(unix)]
-fn osc_command(agent: &str, event: &str) -> String {
-    format!(
+fn osc_command(agent: &str, event: &str) -> Result<String, String> {
+    Ok(format!(
         r#"[ -n "$TERAX_TERMINAL" ] && printf '\033]777;notify;Terax;{agent};{event}\007' > /dev/tty; printf '{{}}'"#
-    )
+    ))
 }
 
 #[cfg(windows)]
-fn osc_command(agent: &str, event: &str) -> String {
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "terax.exe".to_string());
-    format!(r#""{exe}" __terax_notify {agent} {event}"#)
+fn osc_command(agent: &str, event: &str) -> Result<String, String> {
+    let exe =
+        std::env::current_exe().map_err(|error| format!("locate Terax executable: {error}"))?;
+    windows::command(&exe, agent, event)
 }
 
-// The stable substring that proves a given (agent, event) hook is installed.
-// Kept in sync with hook_command so status reflects what enable writes.
-fn status_needle(spec: &AgentSpec, event: &str) -> String {
-    match spec.delivery {
-        Delivery::TerminalSequence => format!("notify;Terax;{event}"),
-        Delivery::Osc => {
-            #[cfg(unix)]
-            {
-                format!("notify;Terax;{};{event}", spec.agent)
-            }
-            #[cfg(windows)]
-            {
-                format!("__terax_notify {} {event}", spec.agent)
-            }
-        }
+fn installed_hooks_match(contents: &str, spec: &AgentSpec) -> bool {
+    #[cfg(windows)]
+    if matches!(spec.delivery, Delivery::Osc) {
+        let Ok(root) = serde_json::from_str::<Value>(contents) else {
+            return false;
+        };
+        return spec.events.iter().all(|&(event, marker)| {
+            let Ok(expected) = hook_command(spec, marker) else {
+                return false;
+            };
+            root["hooks"][event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|group| group["hooks"].as_array())
+                .flatten()
+                .any(|hook| hook["type"] == "command" && hook["command"] == expected)
+        });
     }
+
+    spec.events.iter().all(|&(_, marker)| {
+        let needle = match spec.delivery {
+            Delivery::TerminalSequence => format!("notify;Terax;{marker}"),
+            Delivery::Osc => format!("notify;Terax;{};{marker}", spec.agent),
+        };
+        contents.contains(&needle)
+    })
 }
 
-fn is_ours(group: &Value) -> bool {
-    group
-        .get("hooks")
-        .and_then(Value::as_array)
-        .is_some_and(|hs| {
-            hs.iter().any(|h| {
-                h.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| OWNED_MARKERS.iter().any(|m| c.contains(m)))
-            })
-        })
+fn is_ours(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|command| OWNED_MARKERS.iter().any(|marker| command.contains(marker)))
 }
 
 // A group with no hooks is inert cruft (e.g. left behind when someone deletes
@@ -163,7 +174,7 @@ fn is_empty_group(group: &Value) -> bool {
         .is_none_or(|hs| hs.is_empty())
 }
 
-fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Value {
+fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Result<Value, String> {
     if !root.is_object() {
         root = json!({});
     }
@@ -180,22 +191,30 @@ fn merge_hooks(mut root: Value, spec: &AgentSpec) -> Value {
             *arr = json!([]);
         }
         let arr = arr.as_array_mut().unwrap();
-        arr.retain(|group| !is_ours(group) && !is_empty_group(group));
+        for group in arr.iter_mut() {
+            if let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                hooks.retain(|hook| !is_ours(hook));
+            }
+        }
+        arr.retain(|group| !is_empty_group(group));
         let mut group = json!({
-            "hooks": [ { "type": "command", "command": hook_command(spec, marker) } ]
+            "hooks": [ { "type": "command", "command": hook_command(spec, marker)? } ]
         });
         if spec.matcher {
             group["matcher"] = json!("*");
         }
         arr.push(group);
     }
-    root
+    Ok(root)
 }
 
 fn existing_config(contents: Option<&str>, path: &std::path::Path) -> Result<Value, String> {
     match contents {
         Some(s) if !s.trim().is_empty() => serde_json::from_str::<Value>(s).map_err(|e| {
-            format!("{} is not valid JSON ({e}); refusing to overwrite", path.display())
+            format!(
+                "{} is not valid JSON ({e}); refusing to overwrite",
+                path.display()
+            )
         }),
         _ => Ok(json!({})),
     }
@@ -267,11 +286,15 @@ fn enable_pi_extension() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
+pub async fn agent_enable_hooks(agent: String) -> Result<(), String> {
+    super::fs::blocking(move || enable_hooks(&agent)).await
+}
+
+fn enable_hooks(agent: &str) -> Result<(), String> {
     if agent == "pi" {
         return enable_pi_extension();
     }
-    let spec = find(&agent)?;
+    let spec = find(agent)?;
     let path = settings_path(spec)?;
     let dir = path.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -282,7 +305,7 @@ pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
 
-    let merged = merge_hooks(existing, spec);
+    let merged = merge_hooks(existing, spec)?;
     let out = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
     write_atomic(&path, &out)
 }
@@ -294,19 +317,15 @@ fn conout_marker(agent: &str, event: &str) -> String {
     format!("\x1b]777;notify;Terax;{agent};{event}\x07")
 }
 
-// Windows has no /dev/tty: the hook calls `terax.exe __terax_notify ...` and we
-// write the marker into the ConPTY console. GUI-subsystem release inherits no
-// console, so attach to the hook runner's first.
+// Write the marker to the session's ConPTY even when a hook runner is detached.
 #[cfg(windows)]
 pub fn emit_conout_marker(agent: &str, event: &str) {
     use std::io::Write;
-    use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
-    if std::env::var_os("TERAX_TERMINAL").is_none() {
+    if std::env::var_os("TERAX_TERMINAL").is_none()
+        || !windows_console::attach_hook_console(std::env::var_os(CONSOLE_OWNER_PID_ENV))
+    {
         return;
-    }
-    unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
     }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .read(true)
@@ -318,7 +337,13 @@ pub fn emit_conout_marker(agent: &str, event: &str) {
 }
 
 #[tauri::command]
-pub fn agent_hooks_status(agent: String) -> bool {
+pub async fn agent_hooks_status(agent: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || hooks_status(&agent))
+        .await
+        .unwrap_or(false)
+}
+
+fn hooks_status(agent: &str) -> bool {
     if agent == "pi" {
         return pi_extension_path()
             .ok()
@@ -329,7 +354,7 @@ pub fn agent_hooks_status(agent: String) -> bool {
                     .all(|needle| content.contains(needle))
             });
     }
-    let Ok(spec) = find(&agent) else {
+    let Ok(spec) = find(agent) else {
         return false;
     };
     let Some(content) = settings_path(spec)
@@ -338,9 +363,7 @@ pub fn agent_hooks_status(agent: String) -> bool {
     else {
         return false;
     };
-    spec.events
-        .iter()
-        .all(|(_, m)| content.contains(&status_needle(spec, m)))
+    installed_hooks_match(&content, spec)
 }
 
 #[cfg(test)]
@@ -364,7 +387,7 @@ mod tests {
 
     #[test]
     fn claude_adds_all_event_hooks_to_empty_config() {
-        let out = merge_hooks(json!({}), spec("claude"));
+        let out = merge_hooks(json!({}), spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
@@ -379,8 +402,8 @@ mod tests {
     fn is_idempotent_per_agent() {
         for agent in ["claude", "codex", "gemini"] {
             let s = spec(agent);
-            let once = merge_hooks(json!({}), s);
-            let twice = merge_hooks(once.clone(), s);
+            let once = merge_hooks(json!({}), s).unwrap();
+            let twice = merge_hooks(once.clone(), s).unwrap();
             assert_eq!(once, twice, "{agent} not idempotent");
         }
     }
@@ -397,7 +420,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn codex_emits_four_field_dev_tty_marker() {
-        let out = merge_hooks(json!({}), spec("codex"));
+        let out = merge_hooks(json!({}), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "UserPromptSubmit"), 1);
         assert_eq!(hook_count(&out, "PermissionRequest"), 1);
         assert_eq!(hook_count(&out, "Stop"), 1);
@@ -412,10 +435,46 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn gemini_uses_matcher_and_named_marker() {
-        let out = merge_hooks(json!({}), spec("gemini"));
+        let out = merge_hooks(json!({}), spec("gemini")).unwrap();
         assert_eq!(out["hooks"]["BeforeAgent"][0]["matcher"], "*");
         assert!(command(&out, "AfterAgent", 0).contains("notify;Terax;gemini;finished"));
         assert!(command(&out, "Notification", 0).contains("notify;Terax;gemini;attention"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn replaces_legacy_windows_hooks_without_dropping_foreign_commands() {
+        for agent in ["codex", "gemini"] {
+            let spec = spec(agent);
+            let mut input = json!({"hooks": {}, "unrelated": true});
+            for &(event, marker) in spec.events {
+                input["hooks"][event] = json!([{
+                    "matcher": "*",
+                    "sequential": true,
+                    "hooks": [
+                        {"type": "command", "command": "foreign command"},
+                        {"type": "command", "command": format!(
+                            r#""C:\Program Files\Terax\terax.exe" __terax_notify {agent} {marker}"#
+                        )},
+                    ]
+                }]);
+            }
+            assert!(!installed_hooks_match(&input.to_string(), spec));
+            let merged = merge_hooks(input, spec).unwrap();
+            assert!(installed_hooks_match(&merged.to_string(), spec));
+            assert_eq!(merged["unrelated"], true);
+            for &(event, _) in spec.events {
+                assert_eq!(hook_count(&merged, event), 2);
+                assert_eq!(command(&merged, event, 0), "foreign command");
+                assert_eq!(merged["hooks"][event][0]["matcher"], "*");
+                assert_eq!(merged["hooks"][event][0]["sequential"], true);
+                assert_eq!(
+                    merged["hooks"][event][0]["hooks"].as_array().unwrap().len(),
+                    1
+                );
+            }
+            assert_eq!(merge_hooks(merged.clone(), spec).unwrap(), merged);
+        }
     }
 
     #[test]
@@ -492,7 +551,7 @@ mod tests {
                 ]
             }
         });
-        let out = merge_hooks(legacy, spec("claude"));
+        let out = merge_hooks(legacy, spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert!(command(&out, "Notification", 0).contains("terminalSequence"));
         assert!(!command(&out, "Notification", 0).contains("/dev/tty"));
@@ -508,7 +567,7 @@ mod tests {
                 ]
             }
         });
-        let out = merge_hooks(input, spec("claude"));
+        let out = merge_hooks(input, spec("claude")).unwrap();
         assert_eq!(out["permissions"]["allow"][0], "Bash");
         assert_eq!(hook_count(&out, "Notification"), 2);
         assert_eq!(command(&out, "Notification", 0), "say hi");
@@ -516,7 +575,7 @@ mod tests {
 
     #[test]
     fn replaces_non_object_root() {
-        let out = merge_hooks(json!("garbage"), spec("codex"));
+        let out = merge_hooks(json!("garbage"), spec("codex")).unwrap();
         assert_eq!(hook_count(&out, "Stop"), 1);
     }
 
@@ -526,11 +585,11 @@ mod tests {
             "hooks": {
                 "Notification": [
                     { "hooks": [] },
-                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention") } ] }
+                    { "hooks": [ { "type": "command", "command": hook_command(spec("claude"), "attention").unwrap() } ] }
                 ]
             }
         });
-        let out = merge_hooks(input, spec("claude"));
+        let out = merge_hooks(input, spec("claude")).unwrap();
         assert_eq!(hook_count(&out, "Notification"), 1);
         assert!(command(&out, "Notification", 0).contains("notify;Terax;attention"));
     }

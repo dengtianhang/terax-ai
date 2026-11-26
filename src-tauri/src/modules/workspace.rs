@@ -141,23 +141,32 @@ pub fn bootstrap_registry(registry: &WorkspaceRegistry) {
 
 #[tauri::command]
 pub async fn workspace_authorize(
+    app: tauri::AppHandle,
     path: String,
     workspace: Option<WorkspaceEnv>,
-    registry: tauri::State<'_, WorkspaceRegistry>,
 ) -> Result<String, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    let resolved = resolve_path(&path, &workspace);
-    let canonical = registry.authorize(&resolved).map_err(|e| e.to_string())?;
-    Ok(crate::modules::fs::to_canon(&canonical))
+    // Canonicalizing touches the disk (possibly a network volume).
+    crate::modules::fs::blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let resolved = resolve_path(&path, &workspace);
+        let canonical = tauri::Manager::state::<WorkspaceRegistry>(&app)
+            .authorize(&resolved)
+            .map_err(|e| e.to_string())?;
+        Ok(crate::modules::fs::to_canon(&canonical))
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn workspace_current_dir(
-    registry: tauri::State<'_, WorkspaceRegistry>,
-) -> Result<String, String> {
-    let launch = resolve_launch_dir();
-    let canonical = registry.authorize(&launch).map_err(|e| e.to_string())?;
-    Ok(crate::modules::fs::to_canon(&canonical))
+pub async fn workspace_current_dir(app: tauri::AppHandle) -> Result<String, String> {
+    crate::modules::fs::blocking(move || {
+        let launch = resolve_launch_dir();
+        let canonical = tauri::Manager::state::<WorkspaceRegistry>(&app)
+            .authorize(&launch)
+            .map_err(|e| e.to_string())?;
+        Ok(crate::modules::fs::to_canon(&canonical))
+    })
+    .await
 }
 
 // Snapshotted once at app startup so the live `current_dir()` drifting later
@@ -180,6 +189,12 @@ fn resolve_launch_cwd(cli_dir: Option<&str>, env_cwd: Option<PathBuf>) -> Option
 
 pub fn launch_cwd_snapshot() -> Option<PathBuf> {
     LAUNCH_CWD.get().and_then(|o| o.clone())
+}
+
+pub fn project_launch_cwd() -> Option<PathBuf> {
+    let cwd = launch_cwd_snapshot()?.canonicalize().ok()?;
+    let home = dirs::home_dir().and_then(|path| path.canonicalize().ok());
+    (cwd.parent().is_some() && home.as_ref() != Some(&cwd)).then_some(cwd)
 }
 
 fn resolve_launch_dir() -> PathBuf {
@@ -436,8 +451,10 @@ pub fn decode_command_output(bytes: &[u8]) -> String {
             0
         };
         let units: Vec<u16> = bytes[start..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect();
         String::from_utf16_lossy(&units)
     } else {
@@ -573,7 +590,8 @@ pub async fn wsl_default_distro() -> Result<Option<String>, String> {
     }
 }
 
-#[tauri::command]
+/// Spawns `wsl.exe` on Windows, so the command wrapper keeps it off the main
+/// thread; internal callers are already on the blocking pool.
 pub fn wsl_home(distro: String) -> Result<String, String> {
     #[cfg(not(windows))]
     {
@@ -589,6 +607,15 @@ pub fn wsl_home(distro: String) -> Result<String, String> {
         } else {
             Ok(home)
         }
+    }
+}
+
+/// IPC entry points whose names are fixed by the frontend but whose blocking
+/// counterparts are also called synchronously from the PTY spawn path.
+pub mod ipc {
+    #[tauri::command]
+    pub async fn wsl_home(distro: String) -> Result<String, String> {
+        crate::modules::fs::blocking(move || super::wsl_home(distro)).await
     }
 }
 
@@ -645,6 +672,15 @@ mod tests {
     #[test]
     fn decode_command_output_keeps_ascii_without_nuls_as_utf8() {
         assert_eq!(decode_command_output(b"C:\\Users"), "C:\\Users");
+    }
+
+    #[test]
+    fn decode_command_output_preserves_lossy_edges() {
+        assert_eq!(decode_command_output(&[]), "");
+        assert_eq!(decode_command_output(&[0xff, 0xfe]), "");
+        assert_eq!(decode_command_output(&[0xff, 0xfe, 0x68, 0x00, 0xff]), "h");
+        assert_eq!(decode_command_output(&[0xff, 0xfe, 0x00, 0xd8]), "\u{fffd}");
+        assert_eq!(decode_command_output(&[0xff]), "\u{fffd}");
     }
 
     #[test]
@@ -898,19 +934,35 @@ mod auth_tests {
     }
 
     #[test]
-    fn authorize_spawn_cwd_blocks_symlink_escape() {
+    fn authorize_spawn_cwd_blocks_directory_link_escape() {
         let allowed = tempdir("symroot");
         let outside = tempdir("symtarget");
         let link = allowed.join("escape");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).expect("symlink");
         #[cfg(windows)]
-        std::os::windows::fs::symlink_dir(&outside, &link).expect("symlink");
+        if let Err(error) = std::os::windows::fs::symlink_dir(&outside, &link) {
+            assert_eq!(error.raw_os_error(), Some(1314), "create symlink: {error}");
+            // A directory junction exercises the same canonical-path check on Windows
+            // hosts where the test process lacks permission to create symlinks.
+            let output = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:TERAX_TEST_LINK -Target $env:TERAX_TEST_TARGET -ErrorAction Stop | Out-Null"])
+                .env("TERAX_TEST_LINK", crate::modules::fs::to_canon(&link))
+                .env("TERAX_TEST_TARGET", crate::modules::fs::to_canon(&outside))
+                .output()
+                .expect("run PowerShell to create a directory junction");
+            assert!(output.status.success(), "create junction: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        assert_eq!(fs::canonicalize(&link).expect("resolve test link"), outside);
         let reg = WorkspaceRegistry::default();
         reg.authorize(&allowed).expect("authorize root");
         let s = link.to_string_lossy().into_owned();
         let err = authorize_spawn_cwd(&reg, Some(&s), &WorkspaceEnv::Local)
-            .expect_err("symlink-escape must be rejected");
+            .expect_err("directory link escape must be rejected");
+        #[cfg(windows)]
+        fs::remove_dir(&link).expect("remove test directory link");
+        #[cfg(unix)]
+        fs::remove_file(&link).expect("remove test directory link");
         assert!(err.contains("outside"), "got: {err}");
     }
 

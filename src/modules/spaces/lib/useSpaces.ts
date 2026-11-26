@@ -1,9 +1,6 @@
 import { create } from "zustand";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import {
-  parseWorkspaceScopeKey,
-  type WorkspaceEnv,
-} from "@/modules/workspace";
+import { parseWorkspaceScopeKey, type WorkspaceEnv } from "@/modules/workspace";
 import {
   deleteSpaceData,
   newSpaceId,
@@ -23,6 +20,7 @@ type State = {
   spaces: SpaceMeta[];
   activeId: string | null;
   hydrated: boolean;
+  failedRootSpaceIds: ReadonlySet<string>;
   // Per-space active tab index loaded from disk, so persistence preserves it
   // for spaces the user never visits this session.
   initialActiveIndex: Record<string, number>;
@@ -30,10 +28,12 @@ type State = {
     spaces: SpaceMeta[],
     activeId: string | null,
     initialActiveIndex?: Record<string, number>,
+    failedRootSpaceIds?: ReadonlySet<string>,
   ) => void;
   create: (input: CreateInput) => SpaceMeta;
   rename: (id: string, name: string) => void;
-  setEnv: (id: string, env: WorkspaceEnv) => void;
+  setEnv: (id: string, env: WorkspaceEnv, root?: string | null) => void;
+  setRoot: (id: string, root: string | null) => void;
   setColor: (id: string, color: number | undefined) => void;
   reorder: (orderedIds: string[]) => void;
   remove: (id: string) => string | null;
@@ -44,10 +44,11 @@ export const useSpaces = create<State>((set, get) => ({
   spaces: [],
   activeId: null,
   hydrated: false,
+  failedRootSpaceIds: new Set(),
   initialActiveIndex: {},
 
-  hydrate: (spaces, activeId, initialActiveIndex = {}) => {
-    set({ spaces, activeId, initialActiveIndex, hydrated: true });
+  hydrate: (spaces, activeId, initialActiveIndex = {}, failedRootSpaceIds = new Set()) => {
+    set({ spaces, activeId, initialActiveIndex, failedRootSpaceIds, hydrated: true });
   },
 
   create: (input) => {
@@ -78,11 +79,30 @@ export const useSpaces = create<State>((set, get) => ({
     void saveSpacesList(spaces);
   },
 
-  setEnv: (id, env) => {
+  setEnv: (id, env, root) => {
     const spaces = get().spaces.map((s) =>
-      s.id === id ? { ...s, env, updatedAt: Date.now() } : s,
+      s.id === id
+        ? {
+            ...s,
+            env,
+            root: root === undefined ? s.root : root,
+            updatedAt: Date.now(),
+          }
+        : s,
     );
-    set({ spaces });
+    const failedRootSpaceIds = new Set(get().failedRootSpaceIds);
+    if (root != null) failedRootSpaceIds.delete(id);
+    set({ spaces, failedRootSpaceIds });
+    void saveSpacesList(spaces);
+  },
+
+  setRoot: (id, root) => {
+    const spaces = get().spaces.map((s) =>
+      s.id === id ? { ...s, root, updatedAt: Date.now() } : s,
+    );
+    const failedRootSpaceIds = new Set(get().failedRootSpaceIds);
+    if (root !== null) failedRootSpaceIds.delete(id);
+    set({ spaces, failedRootSpaceIds });
     void saveSpacesList(spaces);
   },
 

@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 import { AiDiffStack, EditorStack, GitDiffStack } from "@/modules/editor";
 import { GitHistoryStack } from "@/modules/git-history";
+import { MarkdownStack } from "@/modules/markdown";
 import { PreviewStack } from "@/modules/preview";
 import type { Tab } from "@/modules/tabs";
 import { TerminalStack } from "@/modules/terminal";
@@ -10,6 +11,7 @@ type TerminalStackProps = ComponentProps<typeof TerminalStack>;
 type EditorStackProps = ComponentProps<typeof EditorStack>;
 type PreviewStackProps = ComponentProps<typeof PreviewStack>;
 type AiDiffStackProps = ComponentProps<typeof AiDiffStack>;
+type GitDiffStackProps = ComponentProps<typeof GitDiffStack>;
 type GitHistoryStackProps = ComponentProps<typeof GitHistoryStack>;
 
 type Props = {
@@ -29,6 +31,8 @@ type Props = {
   onPreviewUrlChange: PreviewStackProps["onUrlChange"];
   onAiDiffAccept: AiDiffStackProps["onAccept"];
   onAiDiffReject: AiDiffStackProps["onReject"];
+  gitDiffSourceControl?: GitDiffStackProps["sourceControl"];
+  onOpenGitDiff?: GitDiffStackProps["onOpenDiff"];
   onOpenCommitFile: GitHistoryStackProps["onOpenCommitFile"];
   onGitHistorySearchHandle: GitHistoryStackProps["onSearchHandle"];
   onSetMarkdownView: EditorStackProps["onSetMarkdownView"];
@@ -43,7 +47,7 @@ const LAYER = "absolute inset-0";
  * buffers, editor scroll, ...) when switching tabs.
  *
  * Layers sit flush inside the workspace pane; only the terminal layer is inset,
- * because xterm draws glyphs right up to its container edge.
+ * because the terminal draws glyphs right up to its container edge.
  */
 export function WorkspaceSurface({
   tabs,
@@ -62,6 +66,8 @@ export function WorkspaceSurface({
   onPreviewUrlChange,
   onAiDiffAccept,
   onAiDiffReject,
+  gitDiffSourceControl,
+  onOpenGitDiff,
   onOpenCommitFile,
   onGitHistorySearchHandle,
   onSetMarkdownView,
@@ -69,8 +75,9 @@ export function WorkspaceSurface({
 }: Props) {
   const kind = activeTab?.kind;
   const isTerminalTab = kind === "terminal";
-  const isEditorTab = kind === "editor" || kind === "markdown";
+  const isEditorTab = kind === "editor";
   const isPreviewTab = kind === "preview";
+  const isMarkdownTab = kind === "markdown";
   const isAiDiffTab = kind === "ai-diff";
   const isGitDiffTab = kind === "git-diff" || kind === "git-commit-file";
   const isGitHistoryTab = kind === "git-history";
@@ -122,6 +129,17 @@ export function WorkspaceSurface({
         />
       </div>
       <div
+        className={cn(LAYER, !isMarkdownTab && "invisible pointer-events-none")}
+        aria-hidden={!isMarkdownTab}
+      >
+        <MarkdownStack
+          tabs={tabs}
+          activeId={activeId}
+          onSetMarkdownView={onSetMarkdownView}
+          onSetMarkdownSplit={onSetMarkdownSplit}
+        />
+      </div>
+      <div
         className={cn(LAYER, !isAiDiffTab && "invisible pointer-events-none")}
         aria-hidden={!isAiDiffTab}
       >
@@ -136,7 +154,7 @@ export function WorkspaceSurface({
         className={cn(LAYER, !isGitDiffTab && "invisible pointer-events-none")}
         aria-hidden={!isGitDiffTab}
       >
-        <GitDiffStack tabs={tabs} activeId={activeId} />
+        <GitDiffStack tabs={tabs} activeId={activeId} sourceControl={gitDiffSourceControl} onOpenDiff={onOpenGitDiff} />
       </div>
       <div
         className={cn(

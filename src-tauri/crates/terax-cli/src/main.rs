@@ -280,7 +280,7 @@ fn load_endpoint() -> Result<ControlDescriptor, CliError> {
         ),
         (None, None) => {
             let path = dirs::cache_dir()
-                .map(|dir| dir.join("terax").join("active.json"))
+                .map(|dir| dir.join("terax").join("control.json"))
                 .ok_or_else(|| {
                     CliError::new(
                         "app_unavailable",
@@ -664,6 +664,30 @@ mod tests {
         };
         assert_eq!(error.code, "invalid_endpoint");
         assert!(process_is_alive(std::process::id()));
+    }
+
+    #[test]
+    fn endpoint_validation_rejects_a_protocol_mismatch() {
+        let descriptor = ControlDescriptor {
+            protocol: PROTOCOL_VERSION + 1,
+            address: "127.0.0.1:4312".into(),
+            token: "a".repeat(64),
+            pid: 1,
+            app_version: "test".into(),
+        };
+        let Err(error) = validate_endpoint(descriptor, false) else {
+            panic!("accepted foreign protocol");
+        };
+        assert_eq!(error.code, "unsupported_protocol");
+    }
+
+    #[test]
+    fn loopback_parsing_rejects_hostnames_and_remote_hosts() {
+        let error =
+            parse_loopback_address("localhost:4312").expect_err("reject hostname");
+        assert_eq!(error.code, "invalid_endpoint");
+        let error = parse_loopback_address("127.0.0.1").expect_err("reject missing port");
+        assert_eq!(error.code, "invalid_endpoint");
     }
 
     #[test]

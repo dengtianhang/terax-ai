@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import {
   AGENT_LAUNCHERS,
@@ -31,7 +31,7 @@ type Props = {
 const INSTANCE_COUNTS: AgentInstanceCount[] = [1, 2, 3, 4];
 
 export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
-  const { tt } = useI18n();
+  const { t } = useI18n();
   const storedCommands = usePreferencesStore((s) => s.agentLaunchCommands);
   const hydrated = usePreferencesStore((s) => s.hydrated);
   const [agentId, setAgentId] = useState<AgentLauncherId>("claude");
@@ -114,16 +114,16 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
           size="icon-xs"
           className="rounded-md text-muted-foreground"
           onClick={onBack}
-          aria-label={tt("Back to new tab menu")}
+          aria-label={t("agent.back")}
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} size={14} strokeWidth={1.75} />
         </Button>
         <div className="min-w-0">
           <div className="text-[13px] font-medium text-foreground">
-            {tt("Launch agents")}
+            {t("agent.title")}
           </div>
           <div className="text-[10px] text-muted-foreground">
-            {tt("One workspace, up to four panes")}
+            {t("agent.scope")}
           </div>
         </div>
       </div>
@@ -163,7 +163,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
 
       <fieldset className="mt-3">
         <legend className="mb-1.5 text-[11px] font-medium text-muted-foreground">
-          {tt("Instances")}
+          {t("agent.count")}
         </legend>
         <div className="grid grid-cols-4 gap-1">
           {INSTANCE_COUNTS.map((count) => (
@@ -171,7 +171,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
               key={count}
               type="button"
               disabled={!hydrated}
-              aria-label={`${count} ${count === 1 ? tt("instance") : tt("instances")}`}
+              aria-label={t(count === 1 ? "agent.oneInstance" : "agent.manyInstances").replace("{count}", String(count))}
               aria-pressed={instances === count}
               onClick={() => setInstances(count)}
               className={cn(
@@ -194,7 +194,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
             htmlFor="agent-start-command"
             className="text-[11px] font-medium text-muted-foreground"
           >
-            {tt("Start command")}
+            {t("agent.startCommand")}
           </label>
           <button
             type="button"
@@ -203,10 +203,10 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
               !hydrated || command === DEFAULT_AGENT_LAUNCH_COMMANDS[agentId]
             }
             className="ml-auto flex items-center gap-1 rounded-md px-1 text-[10px] text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-            title={`${tt("Reset to")} ${launcher.defaultCommand}`}
+            title={t("agent.resetCommand").replace("{command}", launcher.defaultCommand)}
           >
             <HugeiconsIcon icon={Refresh01Icon} size={11} strokeWidth={1.75} />
-            {tt("Reset")}
+            {t("agent.reset")}
           </button>
         </div>
         <Input
@@ -234,7 +234,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
           )}
         >
           {validation.ok
-            ? tt("Aliases and flags are supported.")
+            ? t("agent.flags")
             : validation.error}
         </div>
       </div>
@@ -246,7 +246,7 @@ export function AgentLauncherPanel({ onBack, onLaunch }: Props) {
         disabled={!hydrated || !validation.ok}
       >
         <HugeiconsIcon icon={PlayIcon} size={13} strokeWidth={2} />
-        {tt("Launch")} {instances} {instances === 1 ? tt("agent") : tt("agents")}
+        {t(instances === 1 ? "agent.launchOne" : "agent.launchMany").replace("{count}", String(instances))}
       </Button>
     </form>
   );

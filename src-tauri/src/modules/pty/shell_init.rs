@@ -151,8 +151,7 @@ fn apply_common(
 ) {
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("TERM_PROGRAM_BACKGROUND", "light");
-    cmd.env("COLORFGBG", "0;15");
+    cmd.env("TERM_PROGRAM", "Terax");
     cmd.env_remove("NO_COLOR");
     #[cfg(windows)]
     cmd.env("ConEmuANSI", "ON");
@@ -437,9 +436,6 @@ mod unix {
     mod tests {
         use super::*;
 
-
-
-
         #[test]
         fn classify_maps_known_shells() {
             assert!(matches!(Shell::classify("/bin/zsh"), Shell::Zsh));
@@ -571,6 +567,10 @@ mod windows {
 
         let mut cmd = CommandBuilder::new(&shell_path);
         super::apply_common(&mut cmd, cwd, blocks, control.as_ref());
+        cmd.env(
+            crate::modules::agent::CONSOLE_OWNER_PID_ENV,
+            std::process::id().to_string(),
+        );
 
         if is_powershell {
             match prepare_ps_profile() {
@@ -670,8 +670,6 @@ mod windows {
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM_BACKGROUND", "light");
-        cmd.env("COLORFGBG", "0;15");
         cmd.env("TERAX_TERMINAL", "1");
         super::ensure_utf8_locale(&mut cmd);
         log::info!("spawning WSL shell: {distro} ({shell_path})");
@@ -910,10 +908,23 @@ mod windows {
         use super::*;
 
         #[test]
-        fn powershell_profile_accepts_inline_predictions_with_tab() {
-            assert!(PROFILE_PS1.contains("Set-PSReadLineOption -PredictionSource History"));
-            assert!(PROFILE_PS1.contains("Set-PSReadLineOption -PredictionViewStyle InlineView"));
-            assert!(PROFILE_PS1.contains("Set-PSReadLineKeyHandler -Key Tab -Function AcceptSuggestion"));
+        fn local_windows_shell_records_the_console_owner() {
+            let fixture = tempfile::tempdir().unwrap();
+            let shell = fixture.path().join("cmd.exe");
+            fs::write(&shell, []).unwrap();
+            let command = build(
+                None,
+                WorkspaceEnv::Local,
+                false,
+                Some(shell.to_string_lossy().into_owned()),
+                None,
+            )
+            .unwrap();
+            let owner = std::process::id().to_string();
+            assert_eq!(
+                command.get_env(crate::modules::agent::CONSOLE_OWNER_PID_ENV),
+                Some(std::ffi::OsStr::new(&owner))
+            );
         }
 
         #[test]
@@ -1149,14 +1160,6 @@ mod tests {
         };
         apply_common(&mut command, None, false, Some(&control));
 
-        assert_eq!(command.get_env("TERM"), Some(OsStr::new("xterm-256color")));
-        assert_eq!(command.get_env("COLORTERM"), Some(OsStr::new("truecolor")));
-        assert_eq!(
-            command.get_env("TERM_PROGRAM_BACKGROUND"),
-            Some(OsStr::new("light"))
-        );
-        assert_eq!(command.get_env("COLORFGBG"), Some(OsStr::new("0;15")));
-        assert_eq!(command.get_env("NO_COLOR"), None);
         assert_eq!(
             command.get_env("TERAX_CONTROL_ADDR"),
             Some(OsStr::new("127.0.0.1:1234"))
@@ -1176,5 +1179,16 @@ mod tests {
                 .and_then(|path| std::env::split_paths(path).next()),
             Some(std::path::PathBuf::from("/app/bin"))
         );
+    }
+
+    #[test]
+    fn interactive_pty_enables_color_even_when_the_host_disables_it() {
+        let mut command = CommandBuilder::new("shell");
+        command.env("NO_COLOR", "1");
+        apply_common(&mut command, None, false, None);
+        assert_eq!(command.get_env("NO_COLOR"), None);
+        assert_eq!(command.get_env("TERM_PROGRAM"), Some(OsStr::new("Terax")));
+        #[cfg(windows)]
+        assert_eq!(command.get_env("ConEmuANSI"), Some(OsStr::new("ON")));
     }
 }

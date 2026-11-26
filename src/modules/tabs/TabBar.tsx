@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -14,7 +15,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
 import { AgentIcon } from "@/modules/agents/lib/agentIcon";
 import type { AgentLaunchRequest } from "@/modules/agents/lib/launcher";
 import {
@@ -22,14 +22,14 @@ import {
   EXPOSED_LANGUAGES,
 } from "@/modules/editor/lib/languageDefinitions";
 import { resolveDisplayName } from "@/modules/editor/lib/languageResolver";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { FileIcon } from "@/modules/explorer/FileIcon";
 import {
   leafIds,
   ptyIdForLeaf,
-  tabAgentStatus,
   useAgentActivityStore,
 } from "@/modules/terminal";
 import {
+  ArrowLeft01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
   CancelCircleIcon,
@@ -46,15 +46,39 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
+  type SyntheticEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { toast } from "sonner";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { performTabFileAction, resolveTabFileTarget, tabFileRevealLabel, type TabFileTarget } from "./lib/tabFileActions";
+import { selectTabAgentStatus } from "./lib/tabAgentStatus";
 import { labelFor } from "./lib/tabLabel";
-import type { EditorTab, Tab } from "./lib/useTabs";
+import type { EditorTab, Tab, TerminalTab } from "./lib/useTabs";
+import { useTabOverflow } from "./lib/useTabOverflow";
 import { NewTabMenu } from "./NewTabMenu";
+
+const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
+function fileOwnerEnv(spaceId: string) {
+  const state = useSpaces.getState();
+  return state.hydrated && !state.failedRootSpaceIds.has(spaceId)
+    ? state.spaces.find((space) => space.id === spaceId)?.env ?? null
+    : null;
+}
+
+function sameFileTarget(a: TabFileTarget, b: TabFileTarget | null) {
+  return b !== null && a.tabId === b.tabId && a.spaceId === b.spaceId &&
+    a.logicalPath === b.logicalPath && a.env?.kind === b.env?.kind &&
+    (a.env?.kind !== "wsl" || (b.env?.kind === "wsl" && a.env.distro === b.env.distro));
+}
+
+type FileMenu = { target: TabFileTarget; revealError?: string };
 
 type Props = {
   tabs: Tab[];
@@ -68,6 +92,8 @@ type Props = {
   onNewGitGraph: () => void;
   onLaunchAgents: (request: AgentLaunchRequest) => void;
   onClose: (id: number) => void;
+  /** Chrome-style: close every tab to the left of the given tab. */
+  onCloseTabsToLeft: (id: number) => void;
   /** Chrome-style: close every tab to the right of the given tab. */
   onCloseTabsToRight: (id: number) => void;
   /** Chrome-style: close every tab except the given tab. */
@@ -94,6 +120,7 @@ export function TabBar({
   onNewGitGraph,
   onLaunchAgents,
   onClose,
+  onCloseTabsToLeft,
   onCloseTabsToRight,
   onCloseOtherTabs,
   onPin,
@@ -102,13 +129,36 @@ export function TabBar({
   onOverrideLanguage,
   compact,
 }: Props) {
-  const { tt } = useI18n();
+  const frameRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const { overflow, canScrollLeft, canScrollRight, scroll } = useTabOverflow(
+    frameRef, scrollRef, listRef, tabs, compact,
+  );
   const [editingId, setEditingId] = useState<number | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
   const [dropGap, setDropGap] = useState<number | null>(null);
   const [showAllLanguages, setShowAllLanguages] = useState(false);
+  const [fileMenu, setFileMenu] = useState<FileMenu | null>(null);
+  useSpaces(useShallow((state) => [state.spaces, state.hydrated, state.failedRootSpaceIds]));
+
+  const runFileAction = async (action: "copy-name" | "copy-path" | "reveal", menu: FileMenu, tab: Tab) => {
+    try {
+      if (!menu.target.env || !sameFileTarget(menu.target, resolveTabFileTarget(tab, fileOwnerEnv(tab.spaceId)))) {
+        throw new Error("The file's space environment is unavailable or has changed");
+      }
+      if (action === "reveal" && menu.revealError) throw new Error(menu.revealError);
+      await performTabFileAction(action, menu.target);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      toast.error(reason);
+      if (action === "reveal") {
+        setFileMenu((current) => current === menu && sameFileTarget(menu.target, resolveTabFileTarget(tab, fileOwnerEnv(tab.spaceId)))
+          ? { ...current, revealError: reason }
+          : current);
+      }
+    }
+  };
   const drag = useRef<{
     pointerId: number;
     startX: number;
@@ -209,12 +259,27 @@ export function TabBar({
   }, [activeId]);
 
   return (
-    <div
-      ref={scrollRef}
-      data-tauri-drag-region
-      className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      <div className="flex w-max items-center gap-0.5">
+    <div className="flex min-w-0 shrink items-center" data-tauri-drag-region>
+      <div ref={frameRef} className="flex min-w-0 flex-1 items-center" data-tauri-drag-region>
+        {overflow && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
+            aria-label="Scroll tabs left"
+            disabled={!canScrollLeft}
+            onPointerDown={stopPropagation}
+            onPointerUp={stopPropagation}
+            onClick={(event) => { event.stopPropagation(); scroll(-1); }}
+          >
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={14} strokeWidth={1.75} />
+          </Button>
+        )}
+        <div
+          ref={scrollRef}
+          data-tauri-drag-region
+          className="min-w-0 shrink overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
         <Tabs
           value={String(activeId)}
           onValueChange={(v) => onSelect(Number(v))}
@@ -325,7 +390,7 @@ export function TabBar({
                   onPointerCancel={(e) => endDrag(e.currentTarget)}
                   onDoubleClick={() => isPreview && onPin(t.id)}
                   onAuxClick={(e) => {
-                    if (e.button === 1 && tabs.length > 1) {
+                    if (e.button === 1) {
                       e.preventDefault();
                       e.stopPropagation();
                       onClose(t.id);
@@ -392,7 +457,7 @@ export function TabBar({
                           side="bottom"
                           sideOffset={6}
                           alignOffset={-4}
-                          className="max-h-75 w-48 overflow-y-auto rounded-xl border border-border/40 bg-popover/90 p-1 backdrop-blur-md shadow-lg"
+                          className="max-h-75 w-48 overflow-y-auto rounded-xl border border-border/40 bg-popover p-1 shadow-lg"
                           onClick={(e) => e.stopPropagation()}
                           onPointerDown={(e) => e.stopPropagation()}
                           onPointerUp={(e) => e.stopPropagation()}
@@ -403,13 +468,12 @@ export function TabBar({
                             }}
                             className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                           >
-                            <img
-                              src={fileIconUrl(t.title)}
+                            <FileIcon
+                              name={t.title}
                               className="size-3.5 shrink-0 object-contain"
-                              alt=""
                             />
                             <div className="flex flex-1 flex-col">
-                              <span>{tt("Auto Detect")}</span>
+                              <span>Auto Detect</span>
                               <span className="text-[10px] text-muted-foreground italic">
                                 Mode: {resolveDisplayName(t.title)}
                               </span>
@@ -447,10 +511,9 @@ export function TabBar({
                                 }
                                 className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg cursor-default focus:bg-accent focus:text-accent-foreground"
                               >
-                                <img
-                                  src={fileIconUrl(`dummy.${lang.ext}`)}
+                                <FileIcon
+                                  name={`dummy.${lang.ext}`}
                                   className="size-3.5 shrink-0 object-contain"
-                                  alt=""
                                 />
                                 <span className="flex-1">{lang.name}</span>
                                 {isSelected && (
@@ -474,14 +537,14 @@ export function TabBar({
                     </span>
                     {t.kind === "editor" && t.dirty ? (
                       <span
-                        aria-label={tt("Unsaved changes")}
+                        aria-label="Unsaved changes"
                         className="size-1.5 shrink-0 rounded-full bg-foreground/70"
                       />
                     ) : null}
                   </span>
-                    <span
+                  <span
                       role="button"
-                      aria-label={tt("Close tab")}
+                      aria-label="Close tab"
                       data-no-drag
                       onPointerDown={(e) => {
                         e.preventDefault();
@@ -502,19 +565,53 @@ export function TabBar({
                         size={11}
                         strokeWidth={2}
                       />
-                    </span>
+                  </span>
                 </TabsTrigger>
               );
 
-              const hasTabsToRight = i < tabs.length - 1;
+              const hasTabsToLeft = tabs
+                .slice(0, i)
+                .some((tab) => tab.spaceId === t.spaceId);
+              const hasTabsToRight = tabs
+                .slice(i + 1)
+                .some((tab) => tab.spaceId === t.spaceId);
+              const menu = fileMenu?.target.tabId === t.id ? fileMenu : null;
+              const environmentReason = menu && (!menu.target.env || !sameFileTarget(menu.target, resolveTabFileTarget(t, fileOwnerEnv(t.spaceId))))
+                ? "The file's space environment is unavailable or has changed"
+                : undefined;
+              const revealReason = environmentReason ?? menu?.revealError ??
+                (menu?.target.env?.kind === "wsl" ? "WSL host mapping is unavailable" : undefined);
 
               const tabNode = (
-                <ContextMenu>
+                <ContextMenu onOpenChange={(open) => {
+                  if (!open) return;
+                  const target = resolveTabFileTarget(t, fileOwnerEnv(t.spaceId));
+                  setFileMenu((current) => target ? { target, revealError: current && sameFileTarget(current.target, target) ? current.revealError : undefined } : null);
+                }}>
                   <ContextMenuTrigger asChild>{trigger}</ContextMenuTrigger>
                   <ContextMenuContent
                     className="min-w-32 p-1"
                     onCloseAutoFocus={(e) => e.preventDefault()}
+                    onPointerDown={stopPropagation}
+                    onPointerUp={stopPropagation}
+                    onClick={stopPropagation}
                   >
+                    {menu && (
+                      <>
+                        <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-name", menu, t); }}>
+                          Copy File Name
+                        </ContextMenuItem>
+                        <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-path", menu, t); }}>
+                          Copy File Path
+                        </ContextMenuItem>
+                        {environmentReason && <p className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{environmentReason}</p>}
+                        <ContextMenuItem disabled={!!revealReason} onSelect={() => { void runFileAction("reveal", menu, t); }}>
+                          {tabFileRevealLabel()}
+                        </ContextMenuItem>
+                        {revealReason && <p className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{revealReason}</p>}
+                        <ContextMenuSeparator />
+                      </>
+                    )}
                     {t.kind === "terminal" && (
                       <>
                         <ContextMenuItem
@@ -528,20 +625,32 @@ export function TabBar({
                           />
                           <span className="flex-1">Rename</span>
                         </ContextMenuItem>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
-                              onSelect={() => onClose(t.id)}
-                            >
-                              <HugeiconsIcon
-                                icon={Cancel01Icon}
-                                size={13}
-                                strokeWidth={1.75}
-                              />
-                              <span className="flex-1">Close</span>
-                            </ContextMenuItem>
+                        <ContextMenuSeparator />
+                        <ContextMenuItem
+                          className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                          onSelect={() => onClose(t.id)}
+                        >
+                          <HugeiconsIcon
+                            icon={Cancel01Icon}
+                            size={13}
+                            strokeWidth={1.75}
+                          />
+                          <span className="flex-1">Close</span>
+                        </ContextMenuItem>
                       </>
                     )}
+                    <ContextMenuItem
+                      className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
+                      disabled={!hasTabsToLeft}
+                      onSelect={() => onCloseTabsToLeft(t.id)}
+                    >
+                      <HugeiconsIcon
+                        icon={ArrowLeft01Icon}
+                        size={13}
+                        strokeWidth={1.75}
+                      />
+                      <span className="flex-1">Close tabs to the left</span>
+                    </ContextMenuItem>
                     <ContextMenuItem
                       className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
                       disabled={!hasTabsToRight}
@@ -582,6 +691,28 @@ export function TabBar({
             })}
           </TabsList>
         </Tabs>
+        </div>
+        {overflow && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
+            aria-label="Scroll tabs right"
+            disabled={!canScrollRight}
+            onPointerDown={stopPropagation}
+            onPointerUp={stopPropagation}
+            onClick={(event) => { event.stopPropagation(); scroll(1); }}
+          >
+            <HugeiconsIcon icon={ArrowRight01Icon} size={14} strokeWidth={1.75} />
+          </Button>
+        )}
+      </div>
+      <div
+        className="flex shrink-0 items-center"
+        onPointerDown={stopPropagation}
+        onPointerUp={stopPropagation}
+        onClick={stopPropagation}
+      >
         <NewTabMenu
           onNew={onNew}
           onNewBlock={onNewBlock}
@@ -605,40 +736,76 @@ function DropIndicator() {
   );
 }
 
-function useTabAgentStatus(tab: Tab) {
-  const phases = useAgentActivityStore((s) => s.phases);
-  const agents = useAgentActivityStore((s) => s.agents);
-  if (tab.kind !== "terminal" || tab.private) {
-    return { state: null, agent: null } as const;
-  }
+/** Live pty ids behind a terminal tab; resolved at read time, not render time. */
+function terminalPtyIds(tab: TerminalTab): number[] {
   const ptyIds: number[] = [];
   for (const leaf of leafIds(tab.paneTree)) {
     const id = ptyIdForLeaf(leaf);
     if (id !== null) ptyIds.push(id);
   }
-  return tabAgentStatus(phases, agents, ptyIds);
+  return ptyIds;
+}
+
+/**
+ * Agent-aware terminal tab icon. The selector reduces the global activity maps
+ * to this tab's own `{ state, agent }`, and `useShallow` keeps that result
+ * stable, so an agent signal on one tab re-renders only that tab's icon.
+ * Non-terminal tabs never reach this component and subscribe to nothing.
+ */
+function TerminalTabIcon({ tab }: { tab: TerminalTab }) {
+  const agentStatus = useAgentActivityStore(
+    useShallow((s) => selectTabAgentStatus(s, terminalPtyIds(tab))),
+  );
+  if (agentStatus.state === "attention") {
+    return (
+      <HugeiconsIcon
+        icon={Message02Icon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (agentStatus.state === "finished") {
+    return (
+      <HugeiconsIcon
+        icon={CheckmarkCircle01Icon}
+        size={14}
+        strokeWidth={2}
+        className="shrink-0"
+      />
+    );
+  }
+  if (
+    (agentStatus.state === "working" || agentStatus.state === "idle") &&
+    agentStatus.agent
+  ) {
+    return (
+      <AgentIcon agent={agentStatus.agent} size={14} className="shrink-0" />
+    );
+  }
+  return (
+    <HugeiconsIcon
+      icon={ComputerTerminal02Icon}
+      size={14}
+      strokeWidth={2}
+      className="shrink-0"
+    />
+  );
 }
 
 export function TabIcon({ tab }: { tab: Tab }) {
-  const agentStatus = useTabAgentStatus(tab);
   if (tab.kind === "editor" || tab.kind === "markdown") {
-    const url =
-      tab.kind === "editor" && tab.overrideLanguage
-        ? fileIconUrl(`dummy.${tab.overrideLanguage}`)
-        : fileIconUrl(tab.title);
-    return url ? (
-      <img
-        src={url}
-        alt=""
+    return (
+      <FileIcon
+        name={
+          tab.kind === "editor" && tab.overrideLanguage
+            ? `dummy.${tab.overrideLanguage}`
+            : tab.title
+        }
         className="size-3.5 shrink-0 object-contain"
-        onError={(e) => {
-          const img = e.currentTarget;
-          if (img.dataset.fallback) return;
-          img.dataset.fallback = "1";
-          img.src = fileIconUrl("dummy.txt");
-        }}
       />
-    ) : null;
+    );
   }
   if (tab.kind === "preview") {
     return (
@@ -690,42 +857,7 @@ export function TabIcon({ tab }: { tab: Tab }) {
       />
     );
   }
-  if (agentStatus.state === "attention") {
-    return (
-      <HugeiconsIcon
-        icon={Message02Icon}
-        size={14}
-        strokeWidth={2}
-        className="shrink-0"
-      />
-    );
-  }
-  if (agentStatus.state === "finished") {
-    return (
-      <HugeiconsIcon
-        icon={CheckmarkCircle01Icon}
-        size={14}
-        strokeWidth={2}
-        className="shrink-0"
-      />
-    );
-  }
-  if (
-    (agentStatus.state === "working" || agentStatus.state === "idle") &&
-    agentStatus.agent
-  ) {
-    return (
-      <AgentIcon agent={agentStatus.agent} size={14} className="shrink-0" />
-    );
-  }
-  return (
-    <HugeiconsIcon
-      icon={ComputerTerminal02Icon}
-      size={14}
-      strokeWidth={2}
-      className="shrink-0"
-    />
-  );
+  return <TerminalTabIcon tab={tab} />;
 }
 
 function TabRenameInput({
@@ -737,7 +869,6 @@ function TabRenameInput({
   onCommit: (value: string) => void;
   onCancel: () => void;
 }) {
-  const { tt } = useI18n();
   const ref = useRef<HTMLInputElement>(null);
   // Guards against a trailing blur re-resolving an edit that Enter/Escape
   // already finished (Escape must never commit).
@@ -771,7 +902,7 @@ function TabRenameInput({
     <input
       ref={ref}
       defaultValue={initial}
-      aria-label={tt("Rename tab")}
+      aria-label="Rename tab"
       className={cn(
         "w-28 min-w-0 rounded-sm bg-background px-1 text-xs text-foreground",
         "outline-none ring-1 ring-border focus:ring-ring",

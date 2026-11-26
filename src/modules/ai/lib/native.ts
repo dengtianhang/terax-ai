@@ -22,7 +22,7 @@ export type CommandOutput = {
   truncated: boolean;
 };
 
-export type GrepHit = {
+type GrepHit = {
   path: string;
   rel: string;
   line: number;
@@ -35,7 +35,7 @@ export type GrepResponse = {
   files_scanned: number;
 };
 
-export type GlobHit = { path: string; rel: string };
+type GlobHit = { path: string; rel: string };
 export type GlobResponse = { hits: GlobHit[]; truncated: boolean };
 
 export type GitRepoInfo = {
@@ -124,9 +124,11 @@ export type GitRepositorySnapshot = {
   status: GitStatusSnapshot;
 };
 
+
 export type GitRepositoriesSnapshot = {
   repositories: GitRepositorySnapshot[];
 };
+
 
 export type GitDiscardEntry = {
   path: string;
@@ -272,13 +274,13 @@ export const native = {
       cwd,
       workspace: currentWorkspaceEnv(),
     }),
-  gitRepositoriesSnapshot: (cwd: string) =>
-    invoke<GitRepositoriesSnapshot>("git_repositories_snapshot", {
+  gitPanelSnapshot: (cwd: string) =>
+    invoke<GitPanelSnapshot>("git_panel_snapshot", {
       cwd,
       workspace: currentWorkspaceEnv(),
     }),
-  gitPanelSnapshot: (cwd: string) =>
-    invoke<GitPanelSnapshot>("git_panel_snapshot", {
+  gitRepositoriesSnapshot: (cwd: string) =>
+    invoke<GitRepositoriesSnapshot>("git_repositories_snapshot", {
       cwd,
       workspace: currentWorkspaceEnv(),
     }),
@@ -307,6 +309,14 @@ export const native = {
       originalPath: originalPath ?? null,
       workspace: currentWorkspaceEnv(),
     }),
+  gitRestoreDiffChunk: (
+    repoRoot: string,
+    change: { path: string; expectedIndex: string; expectedWorktree: string; content: string },
+  ) => invoke<void>("git_restore_diff_chunk", {
+    repoRoot,
+    change,
+    workspace: currentWorkspaceEnv(),
+  }),
   gitStage: (repoRoot: string, paths: string[]) =>
     invoke<void>("git_stage", {
       repoRoot,

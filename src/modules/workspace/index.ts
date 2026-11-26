@@ -6,8 +6,6 @@ export {
   parseWorkspaceScopeKey,
   useWorkspaceEnvStore,
   workspaceScopeKey,
+  workspaceCanonicalToLogical,
   type WorkspaceEnv,
-  type WslDistro,
 } from "./env";
-
-export { loadRecentDirectories, recordRecentDirectory, removeRecentDirectory, type RecentDirectory } from './recentDirectories';

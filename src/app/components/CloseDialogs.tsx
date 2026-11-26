@@ -17,7 +17,6 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { setConfirmCloseRunningTerminal } from "@/modules/settings/store";
 import type { Tab } from "@/modules/tabs";
-import { useI18n } from "@/lib/i18n";
 import { useId, useState } from "react";
 
 type Props = {
@@ -61,7 +60,6 @@ function OptOutRow({
   checked: boolean;
   onCheckedChange: (value: boolean) => void;
 }) {
-  const { tt } = useI18n();
   const id = useId();
   return (
     <div className="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
@@ -74,7 +72,7 @@ function OptOutRow({
         htmlFor={id}
         className="font-normal text-[12px] text-muted-foreground"
       >
-        {tt("Don't ask again about running processes")}
+        Don't ask again about running processes
       </Label>
     </div>
   );
@@ -113,9 +111,9 @@ function closeManyMessage(pending: CloseManyPending, tabs: Tab[]): string {
   }
   const process =
     busyCount === 1 ? "A process is" : `${busyCount} processes are`;
-  return kind === "right"
-    ? `${process} running in ${busyCount === 1 ? "a tab" : "tabs"} to the right. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`
-    : `${process} running in ${busyCount === 1 ? "another tab" : "other tabs"}. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`;
+  return kind === "other"
+    ? `${process} running in ${busyCount === 1 ? "another tab" : "other tabs"}. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`
+    : `${process} running in ${busyCount === 1 ? "a tab" : "tabs"} to the ${kind}. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`;
 }
 
 /** Confirmation dialogs for closing dirty editors and terminals with live processes. */
@@ -138,7 +136,6 @@ export function CloseDialogs({
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
-  const { tt } = useI18n();
   const [optOutTerminalClose, setOptOutTerminalClose] = useState(false);
   const [optOutAppClose, setOptOutAppClose] = useState(false);
   const appCloseCanOptOut =
@@ -176,7 +173,7 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tt("Unsaved Changes")}</AlertDialogTitle>
+            <AlertDialogTitle>Unsaved Changes</AlertDialogTitle>
             <AlertDialogDescription>
               {tabs.find((t) => t.id === pendingCloseTab)?.title
                 ? `"${
@@ -187,10 +184,10 @@ export function CloseDialogs({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelClose}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmClose}>
-              {tt("Close Anyway")}
+              Close Anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -202,9 +199,9 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tt("Close Terminal?")}</AlertDialogTitle>
+            <AlertDialogTitle>Close Terminal?</AlertDialogTitle>
             <AlertDialogDescription>
-              {tt("A process is running. Closing this tab will terminate it.")}
+              A process is running. Closing this tab will terminate it.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <OptOutRow
@@ -213,10 +210,10 @@ export function CloseDialogs({
           />
           <AlertDialogFooter>
             <AlertDialogCancel onClick={cancelTerminalClose}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={confirmTerminalClose}>
-              {tt("Close Anyway")}
+              Close Anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -228,7 +225,7 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tt("Unsaved Changes")}</AlertDialogTitle>
+            <AlertDialogTitle>Unsaved Changes</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingDeleteTabs?.length === 1
                 ? (() => {
@@ -244,10 +241,10 @@ export function CloseDialogs({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelDeleteClose}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmDeleteClose}>
-              {tt("Close Anyway")}
+              Close Anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -260,9 +257,11 @@ export function CloseDialogs({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pendingCloseMany?.kind === "right"
-                ? tt("Close Tabs to the Right")
-                : tt("Close Other Tabs")}
+              {pendingCloseMany?.kind === "left"
+                ? "Close Tabs to the Left"
+                : pendingCloseMany?.kind === "right"
+                  ? "Close Tabs to the Right"
+                  : "Close Other Tabs"}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {pendingCloseMany ? closeManyMessage(pendingCloseMany, tabs) : ""}
@@ -270,7 +269,7 @@ export function CloseDialogs({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelCloseMany}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction
               disabled={closeManyConfirming}
@@ -279,7 +278,7 @@ export function CloseDialogs({
                 onConfirmCloseMany();
               }}
             >
-              {closeManyConfirming ? tt("Checking...") : tt("Close Anyway")}
+              {closeManyConfirming ? "Checking..." : "Close Anyway"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -291,7 +290,7 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{tt("Quit Terax?")}</AlertDialogTitle>
+            <AlertDialogTitle>Quit Terax?</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingAppClose ? appCloseMessage(pendingAppClose) : ""}
             </AlertDialogDescription>
@@ -304,10 +303,10 @@ export function CloseDialogs({
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel onClick={cancelAppClose}>
-              {tt("Cancel")}
+              Cancel
             </AlertDialogCancel>
             <AlertDialogAction onClick={() => void confirmAppClose()}>
-              {tt("Quit Anyway")}
+              Quit Anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

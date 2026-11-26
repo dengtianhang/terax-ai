@@ -4,19 +4,18 @@ use std::path::{Path, PathBuf};
 use crate::modules::git::errors::{GitError, Result};
 use crate::modules::git::parser::parse_porcelain_v2;
 use crate::modules::git::process::{
-    ensure_git_available, ensure_success, git_show_text, git_stdout_line_opt, git_stdout_lines,
-    read_text_file, run_git,
+    ensure_git_available, ensure_success, git_show_blob, git_show_text, git_stdout_line_opt, git_stdout_lines,
+    read_text_file, run_git, run_git_capped,
 };
 use crate::modules::git::types::{
     DiscardEntry, GitBranchEntry, GitBranchListResult, GitCommitFileChange, GitCommitResult,
     GitDiffContentResult, GitDiffResult, GitLogEntry, GitOutput, GitPanelSnapshot,
-    GitPushResult, GitRepoInfo, GitRepositoriesSnapshot, GitRepositorySnapshot,
-    GitStatusSnapshot, TextSource, DEFAULT_TIMEOUT_SECS,
-    NETWORK_TIMEOUT_SECS,
+    GitPushResult, GitRepoInfo, GitRepositoriesSnapshot, GitRepositorySnapshot, GitRestoreDiffChunk,
+    GitStatusSnapshot, TextSource, DEFAULT_TIMEOUT_SECS, MAX_FILE_BYTES, NETWORK_TIMEOUT_SECS,
 };
+use crate::modules::git::untracked;
 use crate::modules::git::utils::{
-    authorized_repo_root, canonical_dir, resolve_within_repo, split_upstream,
-    ResolvedGitDirectory,
+    authorized_repo_root, canonical_dir, resolve_within_repo, split_upstream, ResolvedGitDirectory,
 };
 use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry};
 
@@ -135,9 +134,15 @@ pub fn repositories_snapshot(
     let mut repositories = Vec::new();
     for root in roots {
         let root_text = root.to_string_lossy().to_string();
-        let Ok(resolved) = canonical_dir(registry, &root_text, workspace) else { continue };
-        if !registry.is_authorized(&resolved.local_path) { continue; }
-        let Ok(status) = status_inner(&resolved) else { continue };
+        let Ok(resolved) = canonical_dir(registry, &root_text, workspace) else {
+            continue;
+        };
+        if !registry.is_authorized(&resolved.local_path) {
+            continue;
+        }
+        let Ok(status) = status_inner(&resolved) else {
+            continue;
+        };
         let repo = GitRepoInfo {
             repo_root: resolved.git_path.clone(),
             branch: status.branch.clone(),
@@ -149,19 +154,45 @@ pub fn repositories_snapshot(
     Ok(GitRepositoriesSnapshot { repositories })
 }
 
+const MAX_REPOSITORY_DISCOVERY_DEPTH: usize = 32;
+const MAX_REPOSITORY_DISCOVERY_ENTRIES: usize = 50_000;
+
 fn discover_git_roots(path: &Path, roots: &mut Vec<PathBuf>) {
-    if path.join(".git").exists() { roots.push(path.to_path_buf()); }
-    let Ok(entries) = std::fs::read_dir(path) else { return; };
-    for entry in entries.flatten() {
+    discover_git_roots_bounded(path, roots, 0);
+}
+
+fn discover_git_roots_bounded(path: &Path, roots: &mut Vec<PathBuf>, depth: usize) {
+    if depth > MAX_REPOSITORY_DISCOVERY_DEPTH {
+        return;
+    }
+    if path.join(".git").exists() {
+        roots.push(path.to_path_buf());
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return;
+    };
+    for (index, entry) in entries.flatten().enumerate() {
+        if index >= MAX_REPOSITORY_DISCOVERY_ENTRIES {
+            break;
+        }
         let child = entry.path();
-        if child.is_dir() && !should_skip_discovery_dir(&child) {
-            discover_git_roots(&child, roots);
+        let Ok(metadata) = std::fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if metadata.file_type().is_dir()
+            && !metadata.file_type().is_symlink()
+            && !should_skip_discovery_dir(&child)
+        {
+            discover_git_roots_bounded(&child, roots, depth + 1);
         }
     }
 }
 
 fn should_skip_discovery_dir(path: &Path) -> bool {
-    matches!(path.file_name().and_then(|name| name.to_str()), Some(".git" | "node_modules" | "target" | "dist" | "build" | ".next" | ".venv"))
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(".git" | "node_modules" | "target" | "dist" | "build" | ".next" | ".venv")
+    )
 }
 pub fn status(
     registry: &WorkspaceRegistry,
@@ -182,7 +213,7 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
             "--porcelain=v2",
             "--branch",
             "-z",
-            "--untracked-files=all",
+            "--untracked-files=normal",
         ],
         DEFAULT_TIMEOUT_SECS,
     )?;
@@ -190,6 +221,9 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
 
     let stdout = std::str::from_utf8(&output.stdout).unwrap_or("");
     let parsed = parse_porcelain_v2(stdout);
+    let files = untracked::expand_untracked_dirs(parsed.files, |dir, budget| {
+        list_untracked_in(repo_root, dir, budget)
+    });
 
     Ok(GitStatusSnapshot {
         repo_root: repo_root.git_path.clone(),
@@ -199,8 +233,42 @@ fn status_inner(repo_root: &ResolvedGitDirectory) -> Result<GitStatusSnapshot> {
         behind: parsed.behind,
         is_detached: parsed.is_detached,
         truncated: output.truncated,
-        changed_files: parsed.files,
+        changed_files: files,
     })
+}
+
+/// Files git reports as untracked (and not ignored) under `dir`, or `None` when
+/// there are more than `budget` or the listing fails. The walk is abandoned as
+/// soon as the output exceeds what `budget` entries could need.
+fn list_untracked_in(
+    repo_root: &ResolvedGitDirectory,
+    dir: &str,
+    budget: usize,
+) -> Option<Vec<String>> {
+    let output = run_git_capped(
+        &repo_root.workspace,
+        Some(&repo_root.git_path),
+        [
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--full-name",
+            "--",
+            dir,
+        ],
+        DEFAULT_TIMEOUT_SECS,
+        untracked::LISTING_CAP_BYTES,
+    )
+    .ok()?;
+    if output.truncated || output.timed_out {
+        return None;
+    }
+    // A listing that was cut short by the cap above reports exit failure.
+    if output.exit_code != Some(0) {
+        return None;
+    }
+    untracked::parse_listing(&output.stdout, budget)
 }
 
 pub fn diff(
@@ -307,6 +375,38 @@ pub fn diff_content(
     })
 }
 
+pub fn restore_diff_chunk(
+    registry: &WorkspaceRegistry,
+    repo_root: &str,
+    change: &GitRestoreDiffChunk,
+    workspace: &WorkspaceEnv,
+) -> Result<String> {
+    if [&change.expected_index, &change.expected_worktree, &change.content]
+        .iter()
+        .any(|text| text.len() as u64 > MAX_FILE_BYTES || text.contains('\0'))
+    {
+        return Err(GitError::command("restore change", "Expected a small text diff"));
+    }
+    let root = authorized_repo_root(registry, repo_root, workspace)?;
+    ensure_git_available(&root.workspace)?;
+    let target = resolve_within_repo(&root.local_path, &change.path)?;
+    let relative = pathspec(&root.local_path, &target);
+    // A symlink or redirected parent is not the tracked path shown in this diff.
+    if relative != change.path {
+        return Err(GitError::InvalidPath(change.path.clone()));
+    }
+    let index = git_show_blob(&root.workspace, &root.git_path, &format!(":{relative}"))?;
+    if index.exit_code != Some(0) || index.truncated || index.stdout != change.expected_index.as_bytes() {
+        return Err(GitError::command("restore change", "Index changed. Reload the diff."));
+    }
+    crate::modules::fs::file::write_atomic(
+        &target,
+        change.content.as_bytes(),
+        Some(change.expected_worktree.as_bytes()),
+    )?;
+    Ok(crate::modules::fs::to_canon(&target))
+}
+
 pub fn stage(
     registry: &WorkspaceRegistry,
     repo_root: &str,
@@ -360,12 +460,7 @@ pub fn unstage(
     if !looks_like_no_head(&output) {
         return ensure_success(&output, "git reset failed");
     }
-    let mut rm_args: Vec<OsString> = vec![
-        "rm".into(),
-        "--cached".into(),
-        "-r".into(),
-        "--".into(),
-    ];
+    let mut rm_args: Vec<OsString> = vec!["rm".into(), "--cached".into(), "-r".into(), "--".into()];
     for p in &resolved {
         rm_args.push(p.clone().into());
     }
@@ -1123,10 +1218,7 @@ pub fn list_branches(
                 && !existing.is_head;
             if should_replace {
                 let is_head = existing.is_head || b.is_head;
-                deduped[existing_idx] = GitBranchEntry {
-                    is_head,
-                    ..b
-                };
+                deduped[existing_idx] = GitBranchEntry { is_head, ..b };
             } else if b.is_head && !existing.is_head {
                 let mut updated = deduped[existing_idx].clone();
                 updated.is_head = true;
@@ -1158,7 +1250,11 @@ fn push_worktree(
         b.clone()
     } else if let Some(ref sha) = head_sha {
         // if detached HEAD with no branch — show shortened SHA as name
-        let short = if sha.len() >= 7 { &sha[..7] } else { sha.as_str() };
+        let short = if sha.len() >= 7 {
+            &sha[..7]
+        } else {
+            sha.as_str()
+        };
         format!("(detached @ {})", short)
     } else {
         return;
@@ -1253,6 +1349,38 @@ mod tests {
         assert_eq!(status_label_for('X'), "Status X");
     }
 
+    #[test]
+    fn discovers_nested_repositories_but_skips_build_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/.git")).unwrap();
+        std::fs::create_dir_all(root.join("packages/nested/.git")).unwrap();
+        std::fs::create_dir_all(root.join("target/ignored/.git")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/ignored/.git")).unwrap();
+
+        let mut roots = Vec::new();
+        discover_git_roots(root, &mut roots);
+
+        let names: Vec<_> = roots
+            .iter()
+            .map(|path| path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(names, vec!["app", "packages/nested"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn discovery_skips_symlink_directories() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside.path().join(".git")).unwrap();
+        symlink(outside.path(), root.join("linked")).unwrap();
+
+        let mut roots = Vec::new();
+        discover_git_roots(root, &mut roots);
+        assert!(roots.is_empty());
+    }
     #[test]
     fn looks_like_no_head_recognizes_phrases() {
         let mk = |s: &str| GitOutput {

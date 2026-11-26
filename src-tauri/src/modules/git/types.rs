@@ -1,4 +1,13 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRestoreDiffChunk {
+    pub path: String,
+    pub expected_index: String,
+    pub expected_worktree: String,
+    pub content: String,
+}
 
 pub(crate) const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const NETWORK_TIMEOUT_SECS: u64 = 120;
@@ -48,6 +57,7 @@ pub struct GitPanelSnapshot {
     pub repo: Option<GitRepoInfo>,
     pub status: Option<GitStatusSnapshot>,
 }
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitRepositorySnapshot {
@@ -55,11 +65,13 @@ pub struct GitRepositorySnapshot {
     pub status: GitStatusSnapshot,
 }
 
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitRepositoriesSnapshot {
     pub repositories: Vec<GitRepositorySnapshot>,
 }
+
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -299,7 +311,14 @@ mod serde_shape_tests {
         };
         let json = serde_json::to_value(&change).unwrap();
         assert_eq!(json["originalPath"], serde_json::Value::Null);
-        for key in ["path", "status", "statusLabel", "added", "removed", "isBinary"] {
+        for key in [
+            "path",
+            "status",
+            "statusLabel",
+            "added",
+            "removed",
+            "isBinary",
+        ] {
             assert!(json.get(key).is_some(), "missing key {key}");
         }
     }

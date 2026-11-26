@@ -1,18 +1,17 @@
 import type { Tab } from "@/modules/tabs";
-import type { SearchAddon } from "@xterm/addon-search";
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
+import { useEffect, useMemo, useRef } from "react";
 import { selectLiveTerminals } from "./lib/liveTerminals";
 import { leafIds } from "./lib/panes";
 import { PaneTreeView } from "./PaneTreeView";
 import type { TerminalPaneHandle } from "./TerminalPane";
-import { terminalDebugStats } from "./lib/useTerminalSession";
 
 type Props = {
   tabs: Tab[];
   activeId: number;
   /** Register/unregister handle by leaf id (not tab id). */
   registerHandle: (leafId: number, handle: TerminalPaneHandle | null) => void;
-  onSearchReady: (leafId: number, addon: SearchAddon) => void;
+  onSearchReady: (leafId: number, addon: TerminalSearchController) => void;
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
   onFocusLeaf: (tabId: number, leafId: number) => void;
@@ -21,7 +20,7 @@ type Props = {
 
 type Bundle = {
   setRef: (h: TerminalPaneHandle | null) => void;
-  onSearchReady: (leafId: number, addon: SearchAddon) => void;
+  onSearchReady: (leafId: number, addon: TerminalSearchController) => void;
   onCwd: (leafId: number, cwd: string) => void;
   onExit: (leafId: number, code: number) => void;
 };
@@ -80,8 +79,17 @@ export function TerminalStack({
   }, [terminals]);
 
   return (
-    <div className="relative h-full w-full">
-      {import.meta.env.DEV && <TerminalDiagnostics />}
+    <div data-terminal-stack="" className="relative h-full w-full">
+      {/*
+        The one canvas every WebGPU pane of this window draws into (WebGpuWindowCanvas). It is
+        exempt from the app zoom like the panes, so its CSS pixels are real pixels, and it clips
+        the canvas to the area. Tabs and panes above it are transparent where it shows through.
+      */}
+      <div
+        data-terminal-area=""
+        aria-hidden="true"
+        className="zoom-exempt pointer-events-none absolute inset-0 overflow-hidden"
+      />
       {terminals.map((t) => {
         const tabVisible = t.id === activeId;
         return (
@@ -108,47 +116,6 @@ export function TerminalStack({
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function TerminalDiagnostics() {
-  const [open, setOpen] = useState(false);
-  const [report, setReport] = useState("");
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.ctrlKey &&
-        event.shiftKey &&
-        event.altKey &&
-        event.code === "KeyD"
-      ) {
-        event.preventDefault();
-        setOpen((value) => !value);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  if (!open) return null;
-  const refresh = () => setReport(JSON.stringify(terminalDebugStats(), null, 2));
-  const copy = async () => {
-    refresh();
-    await navigator.clipboard.writeText(JSON.stringify(terminalDebugStats(), null, 2));
-  };
-  return (
-    <div className="absolute bottom-3 right-3 z-50 w-[min(620px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-3 text-xs shadow-xl backdrop-blur">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <strong>Terminal diagnostics (dev only)</strong>
-        <div className="flex gap-2">
-          <button type="button" className="rounded border px-2 py-1" onClick={refresh}>Refresh</button>
-          <button type="button" className="rounded border px-2 py-1" onClick={() => void copy()}>Copy</button>
-          <button type="button" className="rounded border px-2 py-1" onClick={() => setOpen(false)}>Close</button>
-        </div>
-      </div>
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2">{report || "Click Refresh"}</pre>
     </div>
   );
 }

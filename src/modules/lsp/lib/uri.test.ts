@@ -40,4 +40,11 @@ describe("fileUriToPath", () => {
   it("rejects non-file uris", () => {
     expect(fileUriToPath("https://example.com/x")).toBeNull();
   });
+
+  it("keeps UNC shares and rejects an invalid URI escape", () => {
+    expect(fileUriToPath("file://server/share/a%20b.ts")).toBe(
+      "//server/share/a b.ts",
+    );
+    expect(fileUriToPath("file:///C:/project/%ZZ.ts")).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 export type LspNavigator = {
-  openFile: (path: string, line: number) => void;
+  openFile: (path: string, line: number, column: number) => void;
 };
 
 let current: LspNavigator | null = null;

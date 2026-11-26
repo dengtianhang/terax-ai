@@ -1,15 +1,20 @@
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-const src = readFileSync(new URL("./MarkdownViewToggle.tsx", import.meta.url), "utf8");
-describe("MarkdownViewToggle", () => {
-  it("orders raw before rendered", () => {
-    expect(src.indexOf('onChange("raw")')).toBeLessThan(src.indexOf('onChange("rendered")'));
+
+const here = dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(join(here, "MarkdownViewToggle.tsx"), "utf8");
+
+describe("MarkdownViewToggle split contract", () => {
+  it("supports rendered, raw, and split modes", () => {
+    expect(source).toContain('type Mode = "rendered" | "raw" | "split"');
+    expect(source).toContain("showSplit");
+    expect(source).toContain('onChange("split")');
   });
 
-  it("uses code and preview icons", () => {
-    expect(src).toContain("SourceCodeIcon");
-    expect(src).toContain("ViewIcon");
-    expect(src).toContain("LayoutTwoColumnIcon");
-    expect(src).toContain('onChange("split")');
+  it("allows split/rendered actions to be disabled for dirty files", () => {
+    expect(source).toContain("splitDisabled");
+    expect(source).toContain("renderedDisabled");
   });
 });

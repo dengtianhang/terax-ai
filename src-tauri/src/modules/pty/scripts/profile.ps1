@@ -48,9 +48,9 @@ function global:__terax_install_readline {
     if ($global:__terax_readline_done) { return }
     if (-not (Test-Path Function:PSConsoleHostReadLine)) { return }
     try {
-        Set-PSReadLineOption -PredictionSource History
-        Set-PSReadLineOption -PredictionViewStyle InlineView
-        Set-PSReadLineKeyHandler -Key Tab -Function AcceptSuggestion
+        Set-PSReadLineOption -PredictionSource History -ErrorAction Stop
+        Set-PSReadLineOption -PredictionViewStyle InlineView -ErrorAction Stop
+        Set-PSReadLineKeyHandler -Key Tab -Function AcceptSuggestion -ErrorAction Stop
     } catch {}
     $global:__terax_readline_done = $true
     # global: is required -- a plain Function: copy made inside a function

@@ -8,9 +8,9 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import type { SearchHit, SearchScope } from "@/modules/search";
+import { FileIcon } from "@/modules/explorer/FileIcon";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { useI18n } from "@/lib/i18n";
 import {
   getBindingTokens,
   SHORTCUTS,
@@ -26,7 +26,8 @@ import {
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { COMMAND_GROUPS } from "./commands";
 import { useCommandHistory } from "./hooks/useCommandHistory";
 import {
@@ -43,8 +44,8 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   initialMode?: "commands" | "content";
   commandItems: PaletteItem[];
-  workspaceRoot: string | null;
-  onOpenContentHit: (path: string, line: number) => void;
+  searchScope: SearchScope | null;
+  onOpenContentHit: (scope: SearchScope, hit: SearchHit, isCurrent?: () => boolean) => Promise<"opened" | "stale" | "unavailable">;
   insertCommand: ((cmd: string) => void) | null;
 };
 
@@ -56,14 +57,14 @@ export function CommandPalette({
   onOpenChange,
   initialMode,
   commandItems,
-  workspaceRoot,
+  searchScope,
   onOpenContentHit,
   insertCommand,
 }: Props) {
+  const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState("");
   const [value, setValue] = useState("");
   const [page, setPage] = useState<"root" | "themes">("root");
-  const { tt } = useI18n();
   const userShortcuts = usePreferencesStore((s) => s.shortcuts);
   const { themeId, customThemes, setThemeId, previewThemeId } = useTheme();
 
@@ -72,10 +73,18 @@ export function CommandPalette({
   const themeFilter = inThemes ? query.trim() : "";
 
   const content = useContentSearch(
-    workspaceRoot,
-    parsed.term,
+    searchScope,
+    parsed.mode === "content" ? query.slice(1) : parsed.term,
     open && !inThemes && parsed.mode === "content",
+    composing,
   );
+  const contentIdentity = useRef("");
+  const contentVersion = useRef(0);
+  if (open) {
+    const identity = JSON.stringify([searchScope, query, content.requestId]);
+    if (contentIdentity.current !== identity) contentVersion.current++;
+    contentIdentity.current = identity;
+  }
   const history = useCommandHistory(
     parsed.term,
     open && !inThemes && parsed.mode === "history",
@@ -101,6 +110,7 @@ export function CommandPalette({
   }, [inThemes, themeFilter, customThemes]);
 
   const resetPalette = useCallback(() => {
+    setComposing(false);
     setQuery("");
     setValue("");
     setPage("root");
@@ -114,6 +124,8 @@ export function CommandPalette({
     },
     [onOpenChange, resetPalette],
   );
+
+  useEffect(() => { if (!open || inThemes || parsed.mode !== "content") setComposing(false); }, [open, inThemes, parsed.mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,10 +182,16 @@ export function CommandPalette({
   );
 
   const openContent = useCallback(
-    (path: string, line: number) => {
-      runAfterClose(() => onOpenContentHit(path, line));
+    (hit: SearchHit) => {
+      const scope = content.scope;
+      if (!scope) return;
+      const version = contentVersion.current;
+      handleOpenChange(false);
+      void onOpenContentHit(scope, hit, () => contentVersion.current === version).then((result) => {
+        if (result === "unavailable") toast.error("Search result is unavailable. Refresh search and try again.");
+      }).catch(() => toast.error("Search result is unavailable. Refresh search and try again."));
     },
-    [onOpenContentHit, runAfterClose],
+    [content.scope, onOpenContentHit, handleOpenChange],
   );
 
   const runHistory = useCallback(
@@ -205,19 +223,19 @@ export function CommandPalette({
   );
 
   const placeholder = inThemes
-    ? tt("Search themes...")
+    ? "Search themes..."
     : parsed.mode === "content"
-      ? tt("Find text in files...")
+      ? "Find text in files..."
       : parsed.mode === "history"
-        ? tt("Search command history...")
-        : tt("Type a command, > for history, # to find in files");
+        ? "Search command history..."
+        : "Type a command, > for history, # to find in files";
 
   return (
     <CommandDialog
       open={open}
       onOpenChange={handleOpenChange}
-      title={tt("Command Palette")}
-      description={tt("Run a command, switch theme, or search your workspace.")}
+      title="Command Palette"
+      description="Run a command, switch theme, or search your workspace."
       className="top-1/2 w-[min(680px,calc(100vw-32px))] -translate-y-1/2"
     >
       <Command
@@ -231,13 +249,16 @@ export function CommandPalette({
           id="terax-command-palette-input"
           value={query}
           onValueChange={setQuery}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={(event) => { setQuery(event.currentTarget.value); setComposing(false); }}
+          onBlur={() => setComposing(false)}
           placeholder={placeholder}
           autoFocus
         />
         <ScrollArea className="max-h-[420px]">
           <CommandList className="max-h-none overflow-visible pr-3">
             {inThemes ? (
-              <CommandGroup heading={tt("Themes")}>
+              <CommandGroup heading="Themes">
                 <CommandItem
                   value="theme:back"
                   onSelect={exitThemes}
@@ -248,7 +269,7 @@ export function CommandPalette({
                     size={14}
                     strokeWidth={1.75}
                   />
-                  <span>{tt("Back")}</span>
+                  <span>Back</span>
                 </CommandItem>
                 {themes.map((t) => (
                   <CommandItem
@@ -268,7 +289,7 @@ export function CommandPalette({
                     ) : null}
                   </CommandItem>
                 ))}
-                {themes.length === 0 ? <StatusItem label={tt("No themes")}  /> : null}
+                {themes.length === 0 ? <StatusItem label="No themes" /> : null}
               </CommandGroup>
             ) : parsed.mode === "commands" ? (
               rankedCommands.length === 0 ? (
@@ -278,7 +299,7 @@ export function CommandPalette({
                   const rows = rankedCommands.filter((a) => a.group === group);
                   if (rows.length === 0) return null;
                   return (
-                    <CommandGroup key={group} heading={tt(group)}>
+                    <CommandGroup key={group} heading={group}>
                       {rows.map((item) => (
                         <ActionItem
                           key={item.id}
@@ -295,29 +316,33 @@ export function CommandPalette({
                 })
               )
             ) : parsed.mode === "content" ? (
-              <CommandGroup heading={tt("Contents")}>
-                {!workspaceRoot ? (
-                  <StatusItem label={tt("No workspace root")}  />
-                ) : parsed.term.length < CONTENT_SEARCH_MIN_QUERY ? (
-                  <StatusItem label={tt("Type at least 2 characters")}  />
+              <CommandGroup heading="Contents">
+                {!searchScope ? (
+                  <StatusItem label="No workspace root" />
+                ) : content.query.length < CONTENT_SEARCH_MIN_QUERY || !content.query.trim() ? (
+                  <StatusItem label="Type at least 2 characters" />
                 ) : (
                   <AsyncBody
                     loading={content.loading}
                     error={content.error}
-                    empty={content.results.length === 0}
-                    emptyLabel={tt("No matches")}
+                    empty={content.results.length === 0 && !content.partial}
+                    emptyLabel="No matches"
                     onRetry={content.retry}
                   >
+                    {content.partial ? <>
+                      <StatusItem label="Search incomplete. Some files could not be read." />
+                      <CommandItem value="content:retry" onSelect={content.retry} className="text-[12.5px]"><span>Retry</span></CommandItem>
+                    </> : null}
+                    {content.limited ? <StatusItem label="80 matching lines shown. Narrow your search." /> : null}
                     {content.results.map((hit) => (
                       <CommandItem
                         key={`${hit.path}:${hit.line}`}
                         value={`content:${hit.path}:${hit.line}`}
-                        onSelect={() => openContent(hit.path, hit.line)}
+                        onSelect={() => openContent(hit)}
                         className="text-[12.5px]"
                       >
-                        <img
-                          src={fileIconUrl(basename(hit.rel))}
-                          alt=""
+                        <FileIcon
+                          name={basename(hit.rel)}
                           className="size-4 shrink-0"
                         />
                         <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]">
@@ -332,15 +357,15 @@ export function CommandPalette({
                 )}
               </CommandGroup>
             ) : parsed.mode === "history" ? (
-              <CommandGroup heading={tt("Command history")}>
+              <CommandGroup heading="Command history">
                 {!insertCommand ? (
-                  <StatusItem label={tt("Open a terminal to run history")}  />
+                  <StatusItem label="Open a terminal to run history" />
                 ) : (
                   <AsyncBody
                     loading={history.loading}
                     error={history.error}
                     empty={history.results.length === 0}
-                    emptyLabel={tt("No history")}
+                    emptyLabel="No history"
                     onRetry={history.retry}
                   >
                     {history.results.map((cmd) => (
@@ -365,7 +390,7 @@ export function CommandPalette({
                 )}
               </CommandGroup>
             ) : (
-              <CommandGroup heading={tt("Search modes")}>
+              <CommandGroup heading="Search modes">
                 {MODE_HINTS.map((hint) => (
                   <CommandItem
                     key={hint.sigil}
@@ -387,6 +412,7 @@ export function CommandPalette({
     </CommandDialog>
   );
 }
+
 function rankCommands(
   items: PaletteItem[],
   term: string,
@@ -415,13 +441,7 @@ function ActionItem({
   shortcutLabel: string | null;
   onRun: () => void;
 }) {
-  const { tt } = useI18n();
-  const displayTitle = item.title.startsWith("Switch to ")
-    ? `${tt("Switch to")} ${item.title.slice("Switch to ".length)}`
-    : tt(item.title);
-  const rightLabel = item.disabledReason
-    ? tt(item.disabledReason)
-    : item.trailing ?? shortcutLabel;
+  const rightLabel = item.disabledReason ?? item.trailing ?? shortcutLabel;
   return (
     <CommandItem
       value={`cmd:${item.id}`}
@@ -437,7 +457,7 @@ function ActionItem({
           className="text-muted-foreground"
         />
       ) : null}
-      <span className="truncate">{displayTitle}</span>
+      <span className="truncate">{item.title}</span>
       {rightLabel ? (
         <CommandShortcut
           className={item.disabledReason ? "normal-case tracking-normal" : ""}
@@ -464,18 +484,17 @@ function AsyncBody({
   onRetry: () => void;
   children: React.ReactNode;
 }) {
-  const { tt } = useI18n();
   if (error) {
     return (
       <>
-        <StatusItem label={tt("Search failed")} tone="error" />
+        <StatusItem label="Search failed" tone="error" />
         <CommandItem value="retry" onSelect={onRetry} className="text-[12.5px]">
-          <span>{tt("Retry")}</span>
+          <span>Retry</span>
         </CommandItem>
       </>
     );
   }
-  if (empty && loading) return <StatusItem label={tt("Searching...")} />;
+  if (empty && loading) return <StatusItem label="Searching..." />;
   if (empty) return <StatusItem label={emptyLabel} />;
   return <>{children}</>;
 }
@@ -511,11 +530,10 @@ function StatusItem({
 }
 
 function EmptyHint() {
-  const { tt } = useI18n();
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground">
       <HugeiconsIcon icon={CommandIcon} size={18} strokeWidth={1.5} />
-      <span>{tt("No commands found. Type ? to see search modes.")}</span>
+      <span>No commands found. Type ? to see search modes.</span>
     </div>
   );
 }

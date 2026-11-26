@@ -1,8 +1,8 @@
 import { notifyDocumentSaved } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { currentWorkspaceEnv } from "@/modules/workspace";
+import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { detectEol, type Eol, normalizeToLf, restoreEol } from "./eol";
 
@@ -57,44 +57,61 @@ export function useDocument({ path, onDirtyChange }: Options) {
   }, []);
 
   const diskMtimeRef = useRef<number | null>(null);
-
-  const writeToDisk = useCallback(async () => {
-    const content = bufferRef.current;
-    const mtime = await invoke<number>("fs_write_file", {
-      path,
-      content: restoreEol(content, eolRef.current),
-      workspace: currentWorkspaceEnv(),
-      source: "editor",
-    });
-    diskMtimeRef.current = mtime;
-    savedRef.current = content;
-    // Edits typed while the write was in flight must stay dirty.
-    setDirty(bufferRef.current !== content);
-    notifyDocumentSaved(path);
+  const saveOwner = useRef<symbol | null>(null);
+  const saveTail = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingSaves = useRef(0);
+  useLayoutEffect(() => {
+    saveOwner.current = Symbol(path);
+    return () => { saveOwner.current = null; };
   }, [path]);
 
-  // False when the write was withheld because the file changed on disk
-  // since load; overwriting is an explicit user action from the toast.
-  const saveNow = useCallback(async (): Promise<boolean> => {
-    const known = diskMtimeRef.current;
-    if (known !== null) {
-      const stat = await invoke<FileStat>("fs_stat", {
-        path,
-        workspace: currentWorkspaceEnv(),
-      }).catch(() => null);
-      if (stat && stat.mtime !== known) {
-        const name = path.split(/[\\/]/).pop() ?? path;
-        toast.warning("File changed on disk", {
-          id: `save-conflict:${path}`,
-          description: `${name} was modified by another program while you had unsaved changes. Overwrite to keep your version.`,
-          action: { label: "Overwrite", onClick: () => void writeToDisk() },
+  const saveNow = useCallback((): Promise<boolean> => {
+    const owner = saveOwner.current;
+    const workspace = currentWorkspaceEnv();
+    const scope = workspaceScopeKey(workspace);
+    const isCurrent = () => owner !== null && saveOwner.current === owner &&
+      workspaceScopeKey(currentWorkspaceEnv()) === scope;
+    const enqueue = (overwrite = false): Promise<boolean> => {
+      pendingSaves.current++;
+      const save = saveTail.current.then(async () => {
+        if (!isCurrent()) return false;
+        if (!overwrite && bufferRef.current === savedRef.current) return true;
+        const known = diskMtimeRef.current;
+        if (!overwrite && known !== null) {
+          const stat = await invoke<FileStat>("fs_stat", { path, workspace }).catch(() => null);
+          if (!isCurrent()) return false;
+          if (stat && stat.mtime !== known) {
+            const name = path.split(/[\\/]/).pop() ?? path;
+            toast.warning("File changed on disk", {
+              id: `save-conflict:${path}`,
+              description: `${name} was modified by another program while you had unsaved changes. Overwrite to keep your version.`,
+              action: {
+                label: "Overwrite",
+                onClick: () => void enqueue(true).catch((error) => toast.error(String(error))),
+              },
+            });
+            return false;
+          }
+        }
+        const content = bufferRef.current;
+        const mtime = await invoke<number>("fs_write_file", {
+          path,
+          content: restoreEol(content, eolRef.current),
+          workspace,
+          source: "editor",
         });
-        return false;
-      }
-    }
-    await writeToDisk();
-    return true;
-  }, [path, writeToDisk]);
+        if (!isCurrent()) return false;
+        diskMtimeRef.current = mtime;
+        savedRef.current = content;
+        setDirty(bufferRef.current !== content);
+        notifyDocumentSaved(path);
+        return true;
+      }).finally(() => { pendingSaves.current--; });
+      saveTail.current = save.catch(() => false);
+      return save;
+    };
+    return enqueue();
+  }, [path]);
 
   // Notify parent of dirty transitions.
   const onDirtyChangeRef = useRef(onDirtyChange);
@@ -182,7 +199,6 @@ export function useDocument({ path, onDirtyChange }: Options) {
 
   const save = useCallback(async (): Promise<boolean> => {
     clearAutoSaveTimer();
-    if (bufferRef.current === savedRef.current) return true;
     return saveNow();
   }, [clearAutoSaveTimer, saveNow]);
 
@@ -212,9 +228,12 @@ export function useDocument({ path, onDirtyChange }: Options) {
       clearAutoSaveTimer();
 
       const { autoSave: active, autoSaveDelay: delay } = autoSaveRef.current;
-      if (active && isDirty) {
+      if (active && (isDirty || pendingSaves.current > 0)) {
+        const scope = workspaceScopeKey(currentWorkspaceEnv());
         timeoutRef.current = setTimeout(() => {
-          saveNow().catch((e) => console.error("[autosave]", e));
+          if (workspaceScopeKey(currentWorkspaceEnv()) === scope) {
+            saveNow().catch((e) => console.error("[autosave]", e));
+          }
         }, delay);
       }
     },

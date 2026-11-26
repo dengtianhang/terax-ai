@@ -1,23 +1,15 @@
+import { translate } from "@/lib/i18n/messages";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { highlightingFor, indentUnit, language } from "@codemirror/language";
-import {
-  type Extension,
-  StateEffect,
-  StateField,
-  type Text,
-} from "@codemirror/state";
-import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  keymap,
-  ViewPlugin,
-} from "@codemirror/view";
+import type { Extension, Text } from "@codemirror/state";
+import { EditorView, keymap, ViewPlugin } from "@codemirror/view";
 import { highlightCode } from "@lezer/highlight";
 import {
   LanguageServerClient,
   languageServerPlugin,
   renameSymbol,
 } from "codemirror-languageserver";
+import { lspSymbolNavigation } from "./definition";
 import {
   type LocationItem,
   locationsPanel,
@@ -181,188 +173,108 @@ const hoverCodeHighlight = ViewPlugin.define((view) => {
   };
 });
 
-const setLinkRange = StateEffect.define<{ from: number; to: number } | null>();
-const linkMark = Decoration.mark({ class: "cm-lsp-link" });
-
-const linkField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(deco, tr) {
-    for (const e of tr.effects) {
-      if (e.is(setLinkRange)) {
-        return e.value
-          ? Decoration.set([linkMark.range(e.value.from, e.value.to)])
-          : Decoration.none;
-      }
-    }
-    return tr.docChanged ? Decoration.none : deco;
-  },
-  provide: (f) => EditorView.decorations.from(f),
-});
-
-function currentLink(view: EditorView): { from: number; to: number } | null {
-  const iter = view.state.field(linkField).iter();
-  return iter.value ? { from: iter.from, to: iter.to } : null;
-}
-
-function updateLink(view: EditorView, event: MouseEvent | null): void {
-  const prev = currentLink(view);
-  let next: { from: number; to: number } | null = null;
-  if (event && (event.metaKey || event.ctrlKey)) {
-    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (pos != null) next = view.state.wordAt(pos);
-  }
-  if (prev?.from === next?.from && prev?.to === next?.to) return;
-  view.dispatch({ effects: setLinkRange.of(next) });
-}
-
-// Cmd/Ctrl-hover underlines the symbol under the pointer, matching the
-// mod-click go-to-definition affordance.
-const linkHover: Extension = [
-  linkField,
-  EditorView.domEventHandlers({
-    mousemove: (event, view) => updateLink(view, event),
-    keyup: (event, view) => {
-      if (event.key === "Meta" || event.key === "Control") {
-        updateLink(view, null);
-      }
-    },
-    mouseleave: (_e, view) => updateLink(view, null),
-  }),
-  EditorView.theme({
-    ".cm-lsp-link": {
-      textDecoration: "underline",
-      textUnderlineOffset: "2.5px",
-      color: "var(--primary)",
-      cursor: "pointer",
-    },
-  }),
-];
-
 export function lspInteractions(opts: {
   client: TeraxLspClient;
   documentUri: string;
   rootPath: string;
-  onExternal: (uri: string, line: number) => void;
+  onExternal: (uri: string, line: number, column: number) => void;
 }): Extension {
-  const navigate = (view: EditorView, loc: LspLocation): void => {
-    if (loc.uri === opts.documentUri) {
-      const targetLine = Math.min(
-        loc.range.start.line + 1,
-        view.state.doc.lines,
-      );
-      const lineObj = view.state.doc.line(targetLine);
-      const target = Math.min(
-        lineObj.from + loc.range.start.character,
-        lineObj.to,
-      );
-      view.dispatch({
-        selection: { anchor: target },
-        effects: EditorView.scrollIntoView(target, { y: "center" }),
-      });
-      view.focus();
-    } else {
-      opts.onExternal(loc.uri, loc.range.start.line + 1);
-    }
-  };
-
-  const label = (loc: LspLocation): string => {
-    const path = fileUriToPath(loc.uri) ?? loc.uri;
-    const rel = path.startsWith(`${opts.rootPath}/`)
-      ? path.slice(opts.rootPath.length + 1)
-      : path;
-    return `${rel}:${loc.range.start.line + 1}`;
-  };
-
-  const showResults = (
-    view: EditorView,
-    title: string,
-    locs: LspLocation[],
-  ): void => {
-    if (locs.length === 0) return;
-    if (locs.length === 1) {
-      navigate(view, locs[0]);
+  const navigate = (view: EditorView, item: LocationItem): void => {
+    if (item.uri !== opts.documentUri) {
+      opts.onExternal(item.uri, item.line + 1, item.character + 1);
       return;
     }
-    const byLoc = new Map<string, LspLocation>();
-    for (const loc of locs) byLoc.set(label(loc), loc);
-    const items: LocationItem[] = [...byLoc.entries()]
-      .map(([text, loc]) => ({
-        uri: loc.uri,
-        line: loc.range.start.line,
-        character: loc.range.start.character,
-        label: text,
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-    openLocationsPanel(view, {
-      title,
-      items,
-      onPick: (item) =>
-        navigate(view, {
-          uri: item.uri,
-          range: { start: { line: item.line, character: item.character } },
-        }),
+    const target = offsetOf(view.state.doc, item);
+    view.dispatch({
+      selection: { anchor: target },
+      effects: EditorView.scrollIntoView(target, { y: "center" }),
     });
+    view.focus();
   };
 
-  const positionAt = (view: EditorView, pos: number) => {
-    const line = view.state.doc.lineAt(pos);
-    return { line: line.number - 1, character: pos - line.from };
-  };
+  const navigation = lspSymbolNavigation.of(
+    async (view, lookup, pos, isCurrent) => {
+      if (!isCurrent()) return "stale";
+      const { client, documentUri } = opts;
+      const definition = lookup === "definition";
+      const capabilities = client.capabilities;
+      const provider = definition
+        ? capabilities?.definitionProvider
+        : capabilities?.referencesProvider;
+      if (!client.ready || !provider) return "unavailable";
 
-  const gotoDefinition = async (
-    view: EditorView,
-    pos: number,
-  ): Promise<void> => {
-    let result: DefinitionResult;
-    try {
-      result = await opts.client.textDocumentDefinition({
-        textDocument: { uri: opts.documentUri },
-        position: positionAt(view, pos),
+      const line = view.state.doc.lineAt(pos);
+      const params = {
+        textDocument: { uri: documentUri },
+        position: { line: line.number - 1, character: pos - line.from },
+      };
+      let locations: LspLocation[];
+      try {
+        locations = definition
+          ? normalizeLocations(await client.textDocumentDefinition(params))
+          : normalizeLocations(
+              await client.textDocumentReferences({
+                ...params,
+                context: { includeDeclaration: false },
+              }),
+            );
+      } catch {
+        return isCurrent() ? "error" : "stale";
+      }
+      if (!isCurrent()) return "stale";
+
+      const unique = new Map<string, LocationItem>();
+      for (const loc of locations) {
+        const path = fileUriToPath(loc.uri);
+        const pos = loc.range?.start;
+        if (
+          !path ||
+          !pos ||
+          !Number.isSafeInteger(pos.line) ||
+          !Number.isSafeInteger(pos.character) ||
+          pos.line < 0 ||
+          pos.character < 0
+        )
+          continue;
+        const rel = path.startsWith(`${opts.rootPath}/`)
+          ? path.slice(opts.rootPath.length + 1)
+          : path;
+        unique.set(JSON.stringify([loc.uri, pos.line, pos.character]), {
+          uri: loc.uri,
+          ...pos,
+          label: `${rel}:${pos.line + 1}:${pos.character + 1}`,
+        });
+      }
+      const items = [...unique.values()].sort(
+        (a, b) =>
+          a.uri.localeCompare(b.uri) ||
+          a.line - b.line ||
+          a.character - b.character,
+      );
+      if (items.length === 0) return "not-found";
+      if (definition && items.length === 1) {
+        navigate(view, items[0]);
+        return "done";
+      }
+      openLocationsPanel(view, {
+        title: translate(
+          usePreferencesStore.getState().locale,
+          definition ? "editor.definitions" : "editor.references",
+        ),
+        items,
+        onPick: (item) => {
+          if (isCurrent()) navigate(view, item);
+        },
       });
-    } catch {
-      return;
-    }
-    showResults(view, "Definitions", normalizeLocations(result));
-  };
-
-  const findReferences = async (
-    view: EditorView,
-    pos: number,
-  ): Promise<void> => {
-    let result: LspLocation[] | null;
-    try {
-      result = await opts.client.textDocumentReferences({
-        textDocument: { uri: opts.documentUri },
-        position: positionAt(view, pos),
-        context: { includeDeclaration: true },
-      });
-    } catch {
-      return;
-    }
-    showResults(view, "References", result ?? []);
-  };
+      return "done";
+    },
+  );
 
   return [
     locationsPanel,
     hoverCodeHighlight,
-    linkHover,
+    navigation,
     keymap.of([
-      {
-        key: "F12",
-        preventDefault: true,
-        run: (view) => {
-          void gotoDefinition(view, view.state.selection.main.head);
-          return true;
-        },
-      },
-      {
-        key: "Shift-F12",
-        preventDefault: true,
-        run: (view) => {
-          void findReferences(view, view.state.selection.main.head);
-          return true;
-        },
-      },
       {
         key: "F2",
         preventDefault: true,
@@ -377,17 +289,6 @@ export function lspInteractions(opts: {
         },
       },
     ]),
-    EditorView.domEventHandlers({
-      mousedown: (event, view) => {
-        if (!(event.metaKey || event.ctrlKey) || event.button !== 0) {
-          return false;
-        }
-        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos == null) return false;
-        void gotoDefinition(view, pos);
-        return true;
-      },
-    }),
   ];
 }
 
@@ -420,8 +321,11 @@ export class TeraxLspClient extends LanguageServerClient {
     position: LspPos;
     context: { includeDeclaration: boolean };
   }): Promise<LspLocation[] | null> {
-    return this.raw.request("textDocument/references", params, 10_000) as
-      Promise<LspLocation[] | null>;
+    return this.raw.request(
+      "textDocument/references",
+      params,
+      10_000,
+    ) as Promise<LspLocation[] | null>;
   }
 
   textDocumentDidClose(uri: string): void {

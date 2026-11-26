@@ -1,17 +1,27 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 
 let cached: string | undefined;
+let explicit: string | undefined;
+let temporaryWindow = false;
 
 export async function initLaunchDir(): Promise<void> {
-  const windowDir = await invoke<string | null>("get_workspace_launch_dir").catch(() => null);
-  const queryDir = new URLSearchParams(window.location.search).get("workspace");
+  const launch = await invoke<{ dir: string | null; temporaryWindow: boolean }>("get_launch_dir").catch(
+    () => null,
+  );
+  const cliDir = launch?.dir;
+  temporaryWindow = launch?.temporaryWindow === true;
+  explicit = cliDir ? cliDir.replace(/\\/g, "/") : undefined;
   const dir =
-    windowDir ??
-    queryDir ??
-    (await invoke<string | null>("get_launch_dir").catch(() => null)) ??
-    (await invoke<string>("workspace_current_dir").catch(() => null));
+    cliDir ?? (await invoke<string>("workspace_current_dir").catch(() => null));
   cached = dir ? dir.replace(/\\/g, "/") : undefined;
+}
+
+export function isTemporaryWorkspaceWindow(): boolean {
+  return temporaryWindow;
+}
+
+export function getExplicitLaunchDir(): string | undefined {
+  return explicit;
 }
 
 export function getLaunchDir(): string | undefined {
@@ -26,11 +36,4 @@ export function getLaunchDir(): string | undefined {
 export async function consumeLaunchFiles(): Promise<string[]> {
   const files = await invoke<string[]>("get_launch_files").catch(() => []);
   return files.map((f) => f.replace(/\\/g, "/"));
-}
-
-export function isNewWindowLaunch(): boolean {
-  return (
-    getCurrentWindow().label.startsWith("workspace-") ||
-    new URLSearchParams(window.location.search).get("workspace") !== null
-  );
 }

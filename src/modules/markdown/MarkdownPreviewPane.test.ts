@@ -16,8 +16,8 @@ const streamdownJsx = streamdownMatch?.[0] ?? "";
 
 describe("MarkdownPreviewPane Streamdown configuration", () => {
   it("keeps the existing preview tree while refreshed content is prepared", () => {
-    expect(streamdownJsx).not.toContain("key={renderedContent}");
-    expect(src).toContain("setRenderedContent(result.content)");
+    expect(streamdownJsx).toContain("key={`markdown-${index}`}");
+    expect(src).toContain("setRenderedBlocks(splitMermaidBlocks(prepareMarkdownContent(previewContent)))");
   });
 
   it("renders complete markdown files in static mode", () => {
@@ -33,8 +33,9 @@ describe("MarkdownPreviewPane Streamdown configuration", () => {
   });
 
   it("keeps fenced code blocks separate from inline code", () => {
-    expect(src).not.toContain("code: MarkdownCodeBlock");
-    expect(src).toContain("inlineCode: MarkdownInlineCode");
+    expect(streamdownJsx).toContain("code: markdownCode");
+    expect(streamdownJsx).toContain("inlineCode: markdownInlineCode");
+    expect(src).toContain("<MarkdownCodeBlock className={className}>");
   });
 
   it("keeps GFM tables when custom remark extensions are enabled", () => {
@@ -89,9 +90,9 @@ describe("MarkdownPreviewPane Streamdown configuration", () => {
     expect(src).toContain("h-auto");
   });
 
-  it("loads local images through IPC data URLs before asset fallback", () => {
+  it("loads local images through workspace-scoped IPC", () => {
     expect(src).toContain("setImageUrl(imageDataUrl(bytes, mime))");
-    expect(src).toContain("setFallbackUrl(assetUrl)");
+    expect(src).toMatch(/invoke<number\[\]>\("fs_read_binary", \{\s*path: target,\s*workspace: currentWorkspaceEnv\(\)/);
   });
 
   it("copies original image locations instead of rendered data URLs", () => {
@@ -104,15 +105,15 @@ describe("MarkdownPreviewPane Streamdown configuration", () => {
   });
 
   it("offers local paths and only the original URL for remote images", () => {
-    expect(src).toContain('if (/^https?:/i.test(source)) return { kind: "remote", url: source }');
-    expect(src).toContain('kind: "local", absolutePath: target');
+    expect(src).toContain('{ kind: "remote" as const, url: src }');
+    expect(src).toContain('absolutePath: target');
     expect(src).toContain("relativeMarkdownImagePath(target, markdownPath)");
-    expect(src).toContain('/^(?:data:|blob:|asset:)/i.test(source)');
+    expect(src).toContain('/^(?:data:|blob:|asset:)/i.test(src)');
   });
 
   it("enables static math and Mermaid rendering", () => {
     expect(src).toContain('import { createMathPlugin } from "@streamdown/math"');
-    expect(src).toContain('import { mermaid } from "@streamdown/mermaid"');
+    expect(src).toContain('<MarkdownMermaid key={`mermaid-${index}`} code={block.code} />');
     expect(src).toContain("plugins={markdownPlugins}");
     expect(src).toContain("singleDollarTextMath: true");
     expect(src).toContain("defaultRemarkPlugins.gfm");

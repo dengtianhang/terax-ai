@@ -1,3 +1,5 @@
+import { isLocale, type Locale } from "@/lib/i18n/locale";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import {
   DEFAULT_PREFERENCES,
@@ -51,19 +53,40 @@ export const usePreferencesStore = create<State>((set) => ({
   init: () => {
     if (initPromise) return initPromise;
     initPromise = (async () => {
+      let unlisten: UnlistenFn | undefined;
+      let pendingLocale: Locale | undefined;
+      let pendingAutoRefresh: boolean | undefined;
+      let hydrated = false;
       try {
-        const prefs = await loadPreferences();
-        set({ ...prefs, hydrated: true });
-        mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
-        void onPreferencesChange((key, value) => {
+        unlisten = await onPreferencesChange((key, value) => {
+          if (!hydrated) {
+            if (key === "locale" && isLocale(value)) pendingLocale = value;
+            if (key === "sourceControlAutoRefresh" && typeof value === "boolean")
+              pendingAutoRefresh = value;
+            return;
+          }
           set({ [key]: value } as Partial<State>);
           if (key === "backgroundKind" || key === "backgroundImageId") {
             const s = usePreferencesStore.getState();
             mirrorBgFastPath(s.backgroundKind, s.backgroundImageId);
           }
+        }).catch((error: unknown) => {
+          console.warn("Live preference updates unavailable:", error);
+          return undefined;
         });
+        const prefs = await loadPreferences();
+        hydrated = true;
+        set({
+          ...prefs,
+          locale: pendingLocale ?? prefs.locale,
+          sourceControlAutoRefresh:
+            pendingAutoRefresh ?? prefs.sourceControlAutoRefresh,
+          hydrated,
+        });
+        mirrorBgFastPath(prefs.backgroundKind, prefs.backgroundImageId);
       } catch (e) {
         initPromise = null;
+        unlisten?.();
         throw e;
       }
     })();

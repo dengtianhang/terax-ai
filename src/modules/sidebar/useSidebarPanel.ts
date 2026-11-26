@@ -2,13 +2,14 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import type { SidebarViewId } from "./types";
 
-export const SIDEBAR_DEFAULT_WIDTH = 260;
+const SIDEBAR_DEFAULT_WIDTH = 260;
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_WIDTH_STORAGE_KEY = "terax.sidebar.width";
@@ -44,7 +45,7 @@ function readSidebarWidth(): number {
 function readSidebarView(): SidebarViewId {
   try {
     const stored = window.localStorage.getItem(SIDEBAR_VIEW_STORAGE_KEY);
-    if (stored === "explorer" || stored === "source-control") return stored;
+    if (stored === "explorer" || stored === "source-control" || stored === "search") return stored;
   } catch {
     // ignore
   }
@@ -62,6 +63,7 @@ function readSidebarCollapsed(): boolean {
 type FocusableExplorer = {
   focus: () => void;
   isFocused: () => boolean;
+  focusSearch?: () => void;
 };
 
 export function useSidebarPanel(
@@ -71,10 +73,16 @@ export function useSidebarPanel(
   const sidebarWidthRef = useRef(readSidebarWidth());
   const sidebarWidthWriteTimerRef = useRef(0);
   const explorerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const explorerSearchPending = useRef(false);
   const [sidebarView, setSidebarViewState] =
     useState<SidebarViewId>(readSidebarView);
   const [initialSidebarCollapsed] = useState(readSidebarCollapsed);
   const collapsedRef = useRef(initialSidebarCollapsed);
+  // Mirrors the panel's collapsed state for rendering: what is hidden at 0 px
+  // can stop doing background work (fs watchers, git status refreshes).
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    initialSidebarCollapsed,
+  );
 
   const persistSidebarView = useCallback((view: SidebarViewId) => {
     setSidebarViewState(view);
@@ -88,6 +96,7 @@ export function useSidebarPanel(
   const persistSidebarCollapsed = useCallback((collapsed: boolean) => {
     if (collapsedRef.current === collapsed) return;
     collapsedRef.current = collapsed;
+    setSidebarCollapsed(collapsed);
     try {
       window.localStorage.setItem(
         SIDEBAR_COLLAPSED_STORAGE_KEY,
@@ -133,6 +142,21 @@ export function useSidebarPanel(
     },
     [persistSidebarView, sidebarView],
   );
+
+  const openExplorerSearch = useCallback(() => {
+    explorerSearchPending.current = true;
+    openSidebarView("explorer");
+    if (sidebarView === "explorer" && !sidebarCollapsed && explorerRef.current?.focusSearch) {
+      explorerRef.current.focusSearch();
+      explorerSearchPending.current = false;
+    }
+  }, [openSidebarView, sidebarView, sidebarCollapsed, explorerRef]);
+  useLayoutEffect(() => {
+    if (sidebarView === "explorer" && !sidebarCollapsed && explorerSearchPending.current && explorerRef.current?.focusSearch) {
+      explorerRef.current.focusSearch();
+      explorerSearchPending.current = false;
+    }
+  }, [sidebarView, sidebarCollapsed, explorerRef]);
 
   const persistSidebarWidth = useCallback(
     (next: number, isUserInteraction: boolean) => {
@@ -197,12 +221,15 @@ export function useSidebarPanel(
     sidebarRef,
     sidebarWidthRef,
     sidebarView,
+    sidebarCollapsed,
     initialSidebarCollapsed,
     persistSidebarView,
     persistSidebarCollapsed,
     toggleSidebar,
     cycleSidebarView,
     openSidebarView,
+    openExplorerSearch,
+    explorerSearchShortcut: sidebarView !== "explorer" || sidebarCollapsed ? { "explorer.search": openExplorerSearch } : {},
     persistSidebarWidth,
     toggleExplorerFocus,
   };

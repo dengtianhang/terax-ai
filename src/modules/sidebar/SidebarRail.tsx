@@ -1,10 +1,10 @@
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
-import { FolderGitTwoIcon, FolderTreeIcon } from "@hugeicons/core-free-icons";
+import { FolderGitTwoIcon, FolderTreeIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { SidebarViewId } from "./types";
 
-export const SIDEBAR_RAIL_HEIGHT = 36;
+const SIDEBAR_RAIL_HEIGHT = 36;
 
 type RailItem = {
   id: SidebarViewId;
@@ -17,12 +17,14 @@ type Props = {
   activeView: SidebarViewId;
   onSelectView: (view: SidebarViewId) => void;
   changedCount: number;
+  changesTruncated?: boolean;
 };
 
-export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
+export function SidebarRail({ activeView, onSelectView, changedCount, changesTruncated }: Props) {
   const { t } = useI18n();
   const items: RailItem[] = [
     { id: "explorer", label: t("sidebar.files"), icon: FolderTreeIcon },
+    { id: "search", label: t("sidebar.search"), icon: Search01Icon },
     {
       id: "source-control",
       label: t("sidebar.git"),
@@ -38,7 +40,8 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
     >
       {items.map((item) => {
         const isActive = item.id === activeView;
-        const showBadge = !!item.badge && item.badge > 0;
+        const partial = item.id === "source-control" && changesTruncated;
+        const showBadge = partial || (!!item.badge && item.badge > 0);
         return (
           <button
             key={item.id}
@@ -62,8 +65,8 @@ export function SidebarRail({ activeView, onSelectView, changedCount }: Props) {
             />
             <span>{item.label}</span>
             {showBadge ? (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
-                {item.badge! > 99 ? "99+" : item.badge}
+              <span title={partial ? t("git.statusTruncated") : undefined} className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 bg-card px-1 text-[9px] font-semibold leading-none tabular-nums text-muted-foreground/95">
+                {item.badge! > 99 ? "99+" : partial ? `${item.badge}+` : item.badge}
               </span>
             ) : null}
           </button>

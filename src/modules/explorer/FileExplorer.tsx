@@ -1,9 +1,11 @@
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -21,29 +23,45 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { IS_MAC } from "@/lib/platform";
+import { useI18n } from "@/lib/i18n/useI18n";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
-import { EntryRow, PendingRow, StatusRow, type RowActions } from "./TreeRow";
+import {
+  EntryRow,
+  PendingRow,
+  StatusRow,
+  type RowActions,
+  type SelectModifiers,
+} from "./TreeRow";
 import { InlineInput } from "./InlineInput";
 import {
   copyToClipboard,
   relativePath,
   revealInFinder,
 } from "./lib/contextActions";
-import { fileIconUrl, folderIconUrl } from "./lib/iconResolver";
+import { FileIcon, FolderIcon } from "./FileIcon";
+import {
+  isPasteShortcut,
+  pasteClipboardFiles,
+  pasteTargetDir,
+  parentDir as parentOf,
+} from "./lib/clipboardPaste";
+import { useWorkspaceEnvStore } from "@/modules/workspace";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
 import { useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
 import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { useGlobalShortcuts } from "@/modules/shortcuts";
+import { useExplorerSearchShortcut } from "./lib/useExplorerSearchShortcut";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { setShowHidden } from "@/modules/settings/store";
 import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
 import type { TerminalPathDropTarget } from "@/modules/terminal";
 
@@ -58,13 +76,20 @@ type Props = {
   activeFilePath?: string | null;
   onOpenFile: (path: string, pin?: boolean) => void;
   onPathRenamed?: (from: string, to: string) => void;
-  onPathDeleted?: (path: string) => void;
+  onPathsDeleted?: (paths: string[]) => void;
+  canReplacePath?: (path: string) => boolean;
   onRevealInTerminal?: (path: string) => void;
   onOpenInSourceControl?: (path: string) => void;
   onOpenGitHistory?: (path: string) => void;
   onAttachToAgent?: (path: string) => void;
   pathDropTarget?: TerminalPathDropTarget;
   gitStatus?: GitStatusSnapshot | null;
+  /**
+   * The explorer is on screen (default true). It stays mounted when the sidebar
+   * collapses to keep its tree and selection, but while hidden it holds no fs
+   * watchers or drop listener and does no reloads; showing it resyncs once.
+   */
+  visible?: boolean;
 };
 
 type Row =
@@ -99,16 +124,12 @@ type Row =
     };
 
 const ROW_HEIGHT = 24;
+const PASTE_HINT = IS_MAC ? "⌘V" : "Ctrl+V";
 const OVERSCAN = 8;
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : path;
-}
-
-function parentOf(path: string, fallback: string): string {
-  const i = path.lastIndexOf("/");
-  return i > 0 ? path.slice(0, i) : fallback;
 }
 
 function buildRows(
@@ -198,25 +219,57 @@ export const FileExplorer = memo(
       activeFilePath,
       onOpenFile,
       onPathRenamed,
-      onPathDeleted,
+      onPathsDeleted,
+      canReplacePath,
       onRevealInTerminal,
       onOpenInSourceControl,
       onOpenGitHistory,
       onAttachToAgent,
       pathDropTarget,
       gitStatus,
+      visible = true,
     },
     ref,
   ) {
-    const { tt } = useI18n();
-    const tree = useFileTree(rootPath, { onPathRenamed, onPathDeleted });
+    const { t } = useI18n();
+    const showHidden = usePreferencesStore((state) => state.showHidden);
+    const tree = useFileTree(rootPath, {
+      onPathRenamed,
+      onPathsDeleted,
+      canReplacePath,
+      active: visible,
+    });
     const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
     const { lookup: lookupGitStatus } = useGitStatus(
       rootPath,
       gitDecorations ? gitStatus : null,
       gitDecorations,
     );
-    const [selectedPath, setSelectedPath] = useState<string | null>(null);
+    const [selectedPaths, setSelectedPaths] = useState<Set<string>>(
+      () => new Set(),
+    );
+    const [anchorPath, setAnchorPath] = useState<string | null>(null);
+    const workspace = useWorkspaceEnvStore((s) => s.env);
+    const pasteBusyRef = useRef(false);
+    const pasteScopeRef = useRef({ rootPath, workspace });
+    const [pastedSelection, setPastedSelection] = useState<{
+      scope: typeof pasteScopeRef.current;
+      paths: string[];
+    } | null>(null);
+    useLayoutEffect(() => {
+      pasteScopeRef.current = { rootPath, workspace };
+      return () => {
+        pasteScopeRef.current = { rootPath: null, workspace };
+      };
+    }, [rootPath, workspace]);
+    const selectedPathsRef = useRef(selectedPaths);
+    useLayoutEffect(() => {
+      selectedPathsRef.current = selectedPaths;
+    }, [selectedPaths]);
+    const anchorPathRef = useRef(anchorPath);
+    useLayoutEffect(() => {
+      anchorPathRef.current = anchorPath;
+    }, [anchorPath]);
     const [isSearchOpen, setIsSearchOpen] = useState(false);
     const [isSearchActive, setIsSearchActive] = useState(false);
     const searchRef = useRef<ExplorerSearchHandle>(null);
@@ -260,6 +313,7 @@ export const FileExplorer = memo(
       isDir: boolean;
     } | null>(null);
     const [deleteConfirm, setDeleteConfirm] = useState(false);
+    const [menuIsBatch, setMenuIsBatch] = useState(false);
     // Bumped on every right-click so the menu content remounts and the popper
     // re-anchors to the new cursor (floating-ui won't reposition on an anchor
     // change alone, only on scroll/resize).
@@ -270,6 +324,51 @@ export const FileExplorer = memo(
       for (const row of rows) if (row.kind === "entry") out.push(row.path);
       return out;
     }, [rows]);
+    const entryPathsRef = useRef(entryPaths);
+    useLayoutEffect(() => {
+      entryPathsRef.current = entryPaths;
+    }, [entryPaths]);
+
+    const collapseSelectionTo = useCallback((path: string) => {
+      setSelectedPaths(new Set([path]));
+      setAnchorPath(path);
+    }, []);
+
+    const getSelectedPaths = useCallback(() => selectedPathsRef.current, []);
+
+    // Stable identity (reads fresh state off refs) so the memoized EntryRow
+    // doesn't re-render on every selection change.
+    const handleEntrySelect = useCallback(
+      (path: string, modifiers: SelectModifiers) => {
+        if (modifiers.shift) {
+          const paths = entryPathsRef.current;
+          const anchor = anchorPathRef.current ?? path;
+          const anchorIdx = paths.indexOf(anchor);
+          const idx = paths.indexOf(path);
+          if (anchorIdx === -1 || idx === -1) {
+            collapseSelectionTo(path);
+            return;
+          }
+          const [lo, hi] =
+            anchorIdx <= idx ? [anchorIdx, idx] : [idx, anchorIdx];
+          setSelectedPaths(new Set(paths.slice(lo, hi + 1)));
+          if (anchorPathRef.current === null) setAnchorPath(anchor);
+          return;
+        }
+        if (modifiers.mod) {
+          setSelectedPaths((curr) => {
+            const next = new Set(curr);
+            if (next.has(path)) next.delete(path);
+            else next.add(path);
+            return next;
+          });
+          setAnchorPath(path);
+          return;
+        }
+        collapseSelectionTo(path);
+      },
+      [collapseSelectionTo],
+    );
 
     const isDirAt = useCallback(
       (path: string): boolean | undefined => {
@@ -282,12 +381,15 @@ export const FileExplorer = memo(
     const dnd = useExplorerDnd({
       rootPath: rootPath ?? "",
       isDir: isDirAt,
-      onMove: tree.movePath,
+      onMove: tree.movePaths,
+      getSelectedPaths,
+      collapseSelectionTo,
       pathDropTarget,
     });
 
     const fileDrop = useExplorerFileDrop({
       rootPath,
+      enabled: visible,
       isDir: isDirAt,
       onCopied: tree.refresh,
     });
@@ -302,11 +404,53 @@ export const FileExplorer = memo(
       return () => window.clearTimeout(id);
     }, [dropTargetDir, rootPath, tree.expanded, tree.expand]);
 
+    const pasteInto = useCallback(
+      async (destDir: string) => {
+        if (!rootPath || pasteBusyRef.current) return;
+        pasteBusyRef.current = true;
+        const scope = pasteScopeRef.current;
+        const isCurrent = () => pasteScopeRef.current === scope;
+        try {
+          const paths = await pasteClipboardFiles(destDir, {
+            root: rootPath,
+            workspace,
+            isCurrent,
+            refresh: (path) => tree.refresh(path, true),
+          });
+          if (isCurrent() && paths.length > 0)
+            setPastedSelection({ scope, paths });
+        } finally {
+          pasteBusyRef.current = false;
+        }
+      },
+      [rootPath, workspace, tree.refresh],
+    );
+
     useEffect(() => {
-      if (selectedPath && !entryIndexByPath.has(selectedPath)) {
-        setSelectedPath(null);
+      if (pastedSelection) {
+        setPastedSelection(null);
+        if (pastedSelection.scope === pasteScopeRef.current) {
+          const visible = pastedSelection.paths.filter((path) =>
+            entryIndexByPath.has(path),
+          );
+          setSelectedPaths(new Set(visible));
+          setAnchorPath(visible[visible.length - 1] ?? null);
+          return;
+        }
       }
-    }, [entryIndexByPath, selectedPath]);
+      setSelectedPaths((curr) => {
+        let changed = false;
+        const next = new Set(curr);
+        for (const p of curr) {
+          if (!entryIndexByPath.has(p)) {
+            next.delete(p);
+            changed = true;
+          }
+        }
+        return changed ? next : curr;
+      });
+      if (anchorPath && !entryIndexByPath.has(anchorPath)) setAnchorPath(null);
+    }, [entryIndexByPath, anchorPath, pastedSelection]);
 
     const virtualizer = useVirtualizer({
       count: rows.length,
@@ -335,18 +479,23 @@ export const FileExplorer = memo(
       }
       if (!entryIndexByPath.has(activeFilePath)) return;
       lastSyncedActivePathRef.current = activeFilePath;
-      setSelectedPath(activeFilePath);
+      collapseSelectionTo(activeFilePath);
       requestAnimationFrame(() => scrollEntryIntoView(activeFilePath));
-    }, [activeFilePath, entryIndexByPath, scrollEntryIntoView]);
+    }, [
+      activeFilePath,
+      entryIndexByPath,
+      scrollEntryIntoView,
+      collapseSelectionTo,
+    ]);
 
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
           containerRef.current?.focus();
-          if (!selectedPath && entryPaths.length > 0) {
+          if (selectedPathsRef.current.size === 0 && entryPaths.length > 0) {
             const first = entryPaths[0];
-            setSelectedPath(first);
+            collapseSelectionTo(first);
             requestAnimationFrame(() => scrollEntryIntoView(first));
           }
         },
@@ -361,19 +510,10 @@ export const FileExplorer = memo(
           searchRef.current?.focus();
         },
       }),
-      [entryPaths, scrollEntryIntoView, selectedPath],
+      [entryPaths, scrollEntryIntoView, collapseSelectionTo],
     );
 
-    useGlobalShortcuts({
-      "explorer.search": () => {
-        if (searchRef.current?.isFocused()) {
-          setIsSearchOpen(false);
-          return;
-        }
-        setIsSearchOpen(true);
-        searchRef.current?.focus();
-      },
-    });
+    useExplorerSearchShortcut(visible, searchRef, setIsSearchOpen);
 
     if (!rootPath) {
       return (
@@ -404,13 +544,26 @@ export const FileExplorer = memo(
         target.isContentEditable
       )
         return;
+
+      if (isPasteShortcut(e, IS_MAC)) {
+        e.preventDefault();
+        void pasteInto(pasteTargetDir(anchorPath, isDirAt, rootPath));
+        return;
+      }
+
       if (entryPaths.length === 0) return;
 
-      const currentIdx = selectedPath ? entryPaths.indexOf(selectedPath) : -1;
+      if (e.key === "Escape" && selectedPaths.size > 1) {
+        e.preventDefault();
+        collapseSelectionTo(anchorPath ?? entryPaths[0]);
+        return;
+      }
+
+      const currentIdx = anchorPath ? entryPaths.indexOf(anchorPath) : -1;
       const move = (next: number) => {
         const clamped = Math.max(0, Math.min(entryPaths.length - 1, next));
         const path = entryPaths[clamped];
-        setSelectedPath(path);
+        collapseSelectionTo(path);
         requestAnimationFrame(() => scrollEntryIntoView(path));
       };
 
@@ -449,7 +602,7 @@ export const FileExplorer = memo(
             tree.toggle(row.path);
           } else {
             const parent = row.path.slice(0, row.path.lastIndexOf("/"));
-            if (parent && parent !== rootPath) setSelectedPath(parent);
+            if (parent && parent !== rootPath) collapseSelectionTo(parent);
           }
           break;
         }
@@ -481,11 +634,12 @@ export const FileExplorer = memo(
               depth={row.depth}
               actions={rowActions}
               renameInProgress={renameInProgress}
-              isSelected={selectedPath === row.path}
+              isSelected={selectedPaths.has(row.path)}
               isRenaming={row.kind === "rename"}
               isDropTarget={dropTargetDir === row.path}
+              multiSelectActive={selectedPaths.size > 1}
               onOpenFile={onOpenFile}
-              onSelectPath={setSelectedPath}
+              onSelectPath={handleEntrySelect}
               gitStatusCode={row.gitStatusCode}
               gitignored={gitDecorations && row.gitignored}
             />
@@ -523,9 +677,8 @@ export const FileExplorer = memo(
             className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
             title={rootPath}
           >
-            <img
-              src={folderIconUrl(basename(rootPath), false)}
-              alt=""
+            <FolderIcon
+              name={basename(rootPath)}
               height={15}
               width={15}
               className="mx-1.5"
@@ -538,8 +691,8 @@ export const FileExplorer = memo(
             size="icon"
             className="size-6 text-muted-foreground hover:text-foreground"
             onClick={() => setIsSearchOpen((v) => !v)}
-            title={tt("Search files")}
-            aria-label={tt("Search files")}
+            title="Search files"
+            aria-label="Search files"
           >
             <HugeiconsIcon icon={Search01Icon} size={13} strokeWidth={2} />
           </Button>
@@ -549,7 +702,7 @@ export const FileExplorer = memo(
             size="icon"
             className="size-6 text-muted-foreground hover:text-foreground"
             onClick={() => tree.beginCreate(rootPath, "file")}
-            title={tt("New file")}
+            title="New file"
           >
             <HugeiconsIcon icon={FileAddIcon} size={13} strokeWidth={2} />
           </Button>
@@ -558,7 +711,7 @@ export const FileExplorer = memo(
             size="icon"
             className="size-6 text-muted-foreground hover:text-foreground"
             onClick={() => tree.beginCreate(rootPath, "dir")}
-            title={tt("New folder")}
+            title="New folder"
           >
             <HugeiconsIcon icon={FolderAddIcon} size={13} strokeWidth={2} />
           </Button>
@@ -567,7 +720,7 @@ export const FileExplorer = memo(
             size="icon"
             className="size-6 text-muted-foreground hover:text-foreground"
             onClick={() => tree.refresh(rootPath)}
-            title={tt("Refresh")}
+            title="Refresh"
           >
             <HugeiconsIcon icon={Refresh01Icon} size={12} strokeWidth={2} />
           </Button>
@@ -611,11 +764,20 @@ export const FileExplorer = memo(
                   const idx =
                     path != null ? entryIndexByPath.get(path) : undefined;
                   const row = idx !== undefined ? rows[idx] : undefined;
-                  setMenuTarget(
-                    row && row.kind === "entry"
-                      ? { path: row.path, name: row.name, isDir: row.isDir }
-                      : null,
-                  );
+                  if (row && row.kind === "entry") {
+                    const sel = selectedPathsRef.current;
+                    const isBatch = sel.has(row.path) && sel.size > 1;
+                    if (!isBatch) collapseSelectionTo(row.path);
+                    setMenuIsBatch(isBatch);
+                    setMenuTarget({
+                      path: row.path,
+                      name: row.name,
+                      isDir: row.isDir,
+                    });
+                  } else {
+                    setMenuIsBatch(false);
+                    setMenuTarget(null);
+                  }
                   setDeleteConfirm(false);
                   setMenuNonce((n) => n + 1);
                 }}
@@ -626,15 +788,17 @@ export const FileExplorer = memo(
                     style={{ paddingLeft: 6 }}
                   >
                     <span className="size-3.5 shrink-0" />
-                    <img
-                      src={
-                        pendingAtRoot.kind === "dir"
-                          ? folderIconUrl("", false)
-                          : fileIconUrl("untitled")
-                      }
-                      alt=""
-                      className="size-4 shrink-0 opacity-70"
-                    />
+                    {pendingAtRoot.kind === "dir" ? (
+                      <FolderIcon
+                        name=""
+                        className="size-4 shrink-0 opacity-70"
+                      />
+                    ) : (
+                      <FileIcon
+                        name="untitled"
+                        className="size-4 shrink-0 opacity-70"
+                      />
+                    )}
                     <InlineInput
                       initial=""
                       placeholder={
@@ -694,14 +858,33 @@ export const FileExplorer = memo(
                 if (tree.renaming || tree.pendingCreate) e.preventDefault();
               }}
             >
-              {menuTarget ? (
+              {menuTarget && menuIsBatch ? (
+                <ContextMenuItem
+                  className={COMPACT_ITEM}
+                  variant="destructive"
+                  onSelect={(e) => {
+                    if (deleteConfirm) {
+                      void tree.deletePaths([...selectedPathsRef.current]);
+                    } else {
+                      // Keep the menu open on the first click so the user
+                      // can confirm; let it close normally on the second.
+                      e.preventDefault();
+                      setDeleteConfirm(true);
+                    }
+                  }}
+                >
+                  {deleteConfirm
+                    ? t("menu.confirmDelete")
+                    : t("menu.deleteItems").replace("{count}", String(selectedPaths.size))}
+                </ContextMenuItem>
+              ) : menuTarget ? (
                 <>
                   {!menuTarget.isDir && (
                     <ContextMenuItem
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenFile(menuTarget.path, true)}
                     >
-                      {tt("Open")}
+                      {t("menu.open")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onRevealInTerminal && (
@@ -709,7 +892,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onRevealInTerminal(menuTarget.path)}
                     >
-                      {tt("Open in Terminal")}
+                      {t("menu.terminal")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onOpenInSourceControl && (
@@ -717,7 +900,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenInSourceControl(menuTarget.path)}
                     >
-                      {tt("Open in Source Control")}
+                      {t("menu.sourceControl")}
                     </ContextMenuItem>
                   )}
                   {menuTarget.isDir && onOpenGitHistory && (
@@ -725,14 +908,14 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenGitHistory(menuTarget.path)}
                     >
-                      {tt("Open Git History")}
+                      {t("menu.gitHistory")}
                     </ContextMenuItem>
                   )}
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void revealInFinder(menuTarget.path)}
                   >
-                    {tt("Reveal in Finder")}
+                    {t("menu.reveal")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
@@ -746,7 +929,7 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    {tt("New File")}
+                    {t("menu.newFile")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
@@ -759,14 +942,27 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    {tt("New Folder")}
+                    {t("menu.newFolder")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    className={COMPACT_ITEM}
+                    onSelect={() =>
+                      void pasteInto(
+                        menuTarget.isDir
+                          ? menuTarget.path
+                          : parentOf(menuTarget.path, rootPath),
+                      )
+                    }
+                  >
+                    {t("menu.paste")}
+                    <ContextMenuShortcut>{PASTE_HINT}</ContextMenuShortcut>
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void copyToClipboard(menuTarget.path)}
                   >
-                    {tt("Copy Path")}
+                    {t("menu.copyPath")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
@@ -776,14 +972,14 @@ export const FileExplorer = memo(
                       )
                     }
                   >
-                    {tt("Copy Relative Path")}
+                    {t("menu.copyRelative")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => onAttachToAgent?.(menuTarget.path)}
                   >
-                    {tt("Attach to Agent")}
+                    {t("menu.attachAgent")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
@@ -800,9 +996,7 @@ export const FileExplorer = memo(
                       }
                     }}
                   >
-                    {deleteConfirm
-                      ? tt("Click again to confirm")
-                      : tt("Delete")}
+                    {deleteConfirm ? t("menu.confirmDelete") : t("menu.delete")}
                   </ContextMenuItem>
                 </>
               ) : (
@@ -812,7 +1006,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onRevealInTerminal(rootPath)}
                     >
-                      {tt("Open in Terminal")}
+                      {t("menu.terminal")}
                     </ContextMenuItem>
                   )}
                   {onOpenInSourceControl && (
@@ -820,7 +1014,7 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenInSourceControl(rootPath)}
                     >
-                      {tt("Open in Source Control")}
+                      {t("menu.sourceControl")}
                     </ContextMenuItem>
                   )}
                   {onOpenGitHistory && (
@@ -828,43 +1022,55 @@ export const FileExplorer = memo(
                       className={COMPACT_ITEM}
                       onSelect={() => onOpenGitHistory(rootPath)}
                     >
-                      {tt("Open Git History")}
+                      {t("menu.gitHistory")}
                     </ContextMenuItem>
                   )}
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void revealInFinder(rootPath)}
                   >
-                    {tt("Reveal in Finder")}
+                    {t("menu.reveal")}
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.beginCreate(rootPath, "file")}
                   >
-                    {tt("New File")}
+                    {t("menu.newFile")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.beginCreate(rootPath, "dir")}
                   >
-                    {tt("New Folder")}
+                    {t("menu.newFolder")}
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    className={COMPACT_ITEM}
+                    onSelect={() => void pasteInto(rootPath)}
+                  >
+                    {t("menu.paste")}
+                    <ContextMenuShortcut>{PASTE_HINT}</ContextMenuShortcut>
                   </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => void copyToClipboard(rootPath)}
                   >
-                    {tt("Copy Path")}
+                    {t("menu.copyPath")}
                   </ContextMenuItem>
                   <ContextMenuItem
                     className={COMPACT_ITEM}
                     onSelect={() => tree.refresh(rootPath)}
                   >
-                    Refresh
+                    {t("menu.refresh")}
                   </ContextMenuItem>
                 </>
               )}
+              <ContextMenuSeparator />
+              <ContextMenuCheckboxItem className={COMPACT_ITEM} checked={showHidden}
+                onCheckedChange={(checked) => void setShowHidden(checked)}>
+                {t("showHidden")}
+              </ContextMenuCheckboxItem>
             </ContextMenuContent>
           </ContextMenu>
         ) : null}

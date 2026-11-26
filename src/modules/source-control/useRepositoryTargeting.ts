@@ -13,7 +13,9 @@ type RequestCounter = { current: number };
 type Params = {
   spaceId: string;
   workspaceKey: string;
-  isContextCurrent: (spaceId: string, workspaceKey: string) => boolean;
+  spaceRoot: string | null;
+  ready: boolean;
+  isContextCurrent: (spaceId: string, contextKey: string) => boolean;
   openSourceControl: () => void;
   openCommitHistoryTab: (input: {
     repoRoot: string;
@@ -24,6 +26,8 @@ type Params = {
 export function useRepositoryTargeting({
   spaceId,
   workspaceKey,
+  spaceRoot,
+  ready,
   isContextCurrent,
   openSourceControl,
   openCommitHistoryTab,
@@ -31,40 +35,35 @@ export function useRepositoryTargeting({
   const [targets, setTargets] = useState<SourceControlRepositoryTargets>({});
   const sourceControlRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
-  const requestScope = `${spaceId}\0${workspaceKey}`;
-  const requestScopeRef = useRef(requestScope);
+  const requestScope = workspaceKey;
+  const scope = useMemo(() => ({ key: requestScope, ready }), [requestScope, ready]);
+  const latestScope = useRef<object | null>(scope);
+  latestScope.current = scope;
+  const isCurrent = useCallback(() =>
+    ready && !!spaceRoot && latestScope.current === scope && isContextCurrent(spaceId, requestScope),
+  [ready, spaceRoot, scope, isContextCurrent, spaceId, requestScope]);
   const repositoryTarget = useMemo(
-    () => repositoryTargetForSpace(targets, spaceId, workspaceKey),
-    [spaceId, targets, workspaceKey],
+    () => repositoryTargetForSpace(targets, spaceId, requestScope),
+    [spaceId, targets, requestScope],
   );
 
   useEffect(() => {
-    if (requestScopeRef.current === requestScope) return;
-    requestScopeRef.current = requestScope;
-    sourceControlRequestRef.current += 1;
-    historyRequestRef.current += 1;
-  }, [requestScope]);
+    latestScope.current = scope;
+    return () => { if (latestScope.current === scope) latestScope.current = null; };
+  }, [scope]);
 
   const resolveRepository = useCallback(
     async (path: string, requestRef: RequestCounter) => {
+      if (!isCurrent()) return null;
       const requestId = ++requestRef.current;
+      const current = () => requestId === requestRef.current && isCurrent();
       try {
         const repo = await native.gitResolveRepo(path);
-        if (
-          requestId !== requestRef.current ||
-          !isContextCurrent(spaceId, workspaceKey)
-        ) {
-          return null;
-        }
-        if (!repo) {
-          toast.info("No Git repository contains this folder.");
-        }
-        return repo;
+        if (!current()) return null;
+        if (!repo) toast.info("No Git repository contains this folder.");
+        return repo ? { repo, current } : null;
       } catch (error) {
-        if (
-          requestId === requestRef.current &&
-          isContextCurrent(spaceId, workspaceKey)
-        ) {
+        if (current()) {
           toast.error("Could not resolve Git repository", {
             description: String(error),
           });
@@ -72,41 +71,37 @@ export function useRepositoryTargeting({
         return null;
       }
     },
-    [isContextCurrent, spaceId, workspaceKey],
+    [isCurrent],
   );
 
   const openInSourceControl = useCallback(
     async (path: string) => {
-      const repo = await resolveRepository(path, sourceControlRequestRef);
-      if (!repo) return;
-      setTargets((current) =>
-        setRepositoryTargetForSpace(
-          current,
-          spaceId,
-          workspaceKey,
-          repo.repoRoot,
-        ),
-      );
+      const result = await resolveRepository(path, sourceControlRequestRef);
+      if (!result?.current()) return;
+      setTargets((current) => result.current()
+        ? setRepositoryTargetForSpace(current, spaceId, requestScope, result.repo.repoRoot)
+        : current);
       openSourceControl();
     },
-    [openSourceControl, resolveRepository, spaceId, workspaceKey],
+    [openSourceControl, resolveRepository, spaceId, requestScope],
   );
 
   const openGitHistory = useCallback(
     async (path: string) => {
-      const repo = await resolveRepository(path, historyRequestRef);
-      if (!repo) return;
-      openCommitHistoryTab({ repoRoot: repo.repoRoot, branch: repo.branch });
+      const result = await resolveRepository(path, historyRequestRef);
+      if (!result?.current()) return;
+      openCommitHistoryTab({ repoRoot: result.repo.repoRoot, branch: result.repo.branch });
     },
     [openCommitHistoryTab, resolveRepository],
   );
 
   const followActiveContext = useCallback(() => {
+    if (!isCurrent()) return;
     sourceControlRequestRef.current += 1;
     setTargets((current) =>
-      clearRepositoryTargetForSpace(current, spaceId, workspaceKey),
+      clearRepositoryTargetForSpace(current, spaceId, requestScope),
     );
-  }, [spaceId, workspaceKey]);
+  }, [isCurrent, spaceId, requestScope]);
 
   return {
     repositoryTarget,

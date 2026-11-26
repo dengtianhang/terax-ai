@@ -1,43 +1,123 @@
-import { LazyStore } from "@tauri-apps/plugin-store";
+import { IS_WINDOWS } from "@/lib/platform";
+import { invoke } from "@tauri-apps/api/core";
 
-export type RecentDirectory = {
-  path: string;
-  accessedAt: number;
-};
+export type RecentDirectory = { path: string; accessedAt: number };
 
-const store = new LazyStore("terax-recent-directories.json", {
-  defaults: {},
-  autoSave: 500,
-});
-const KEY = "directories";
-const MAX_ENTRIES = 10;
+const LIMIT = 10;
+const WINDOWS_DEVICE =
+  /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?: *\.|$)/i;
 
-function normalizePath(path: string): string {
-  const normalized = path.replace(/[\\/]+$/, "");
-  return normalized || path;
+export function normalizeRecentLocalPath(
+  path: unknown,
+  isWindows: boolean,
+): string | null {
+  if (typeof path !== "string" || /\p{Cc}/u.test(path)) return null;
+  if (!isWindows) {
+    if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) {
+      return null;
+    }
+    return path.replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
+  }
+
+  const normalized = path.replace(/[\\/]+/g, "/");
+  if (!/^[a-z]:\//i.test(normalized)) return null;
+  const rest = normalized.slice(3).replace(/\/$/, "");
+  if (
+    /[<>:"|?*]/.test(rest) ||
+    rest
+      .split("/")
+      .some(
+        (part) =>
+          WINDOWS_DEVICE.test(part) ||
+          (part !== "." && part !== ".." && /[. ]$/.test(part)),
+      )
+  ) {
+    return null;
+  }
+  return normalized.slice(0, 3) + rest;
 }
 
-export async function loadRecentDirectories(): Promise<RecentDirectory[]> {
-  const value = await store.get<RecentDirectory[]>(KEY);
-  return Array.isArray(value)
-    ? value
-        .filter((entry) => entry && typeof entry.path === "string")
-        .map((entry) => ({ path: normalizePath(entry.path), accessedAt: entry.accessedAt }))
-        .sort((a, b) => b.accessedAt - a.accessedAt)
-        .slice(0, MAX_ENTRIES)
-    : [];
+function comparisonKey(path: string): string {
+  return IS_WINDOWS ? path.toLowerCase() : path;
 }
 
-export async function recordRecentDirectory(path: string): Promise<RecentDirectory[]> {
-  const normalized = normalizePath(path);
-  const entries = (await loadRecentDirectories()).filter((entry) => entry.path.toLowerCase() !== normalized.toLowerCase());
-  const next = [{ path: normalized, accessedAt: Date.now() }, ...entries].slice(0, MAX_ENTRIES);
-  await store.set(KEY, next);
-  return next;
+function parseEntries(value: unknown): RecentDirectory[] {
+  if (!Array.isArray(value)) return [];
+  const entries: RecentDirectory[] = [];
+  for (const entry of value as unknown[]) {
+    if (!entry || typeof entry !== "object") continue;
+    const { path, accessedAt } = entry as Partial<RecentDirectory>;
+    const normalized = normalizeRecentLocalPath(path, IS_WINDOWS);
+    if (
+      normalized !== null &&
+      typeof accessedAt === "number" &&
+      Number.isFinite(accessedAt) &&
+      accessedAt >= 0
+    ) {
+      entries.push({ path: normalized, accessedAt });
+    }
+  }
+  const seen = new Set<string>();
+  const recent: RecentDirectory[] = [];
+  for (const entry of entries.sort((a, b) => b.accessedAt - a.accessedAt)) {
+    const key = comparisonKey(entry.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    recent.push(entry);
+    if (recent.length === LIMIT) break;
+  }
+  return recent;
 }
 
-export async function removeRecentDirectory(path: string): Promise<RecentDirectory[]> {
-  const next = (await loadRecentDirectories()).filter((entry) => entry.path.toLowerCase() !== path.toLowerCase());
-  await store.set(KEY, next);
-  return next;
+let pending = Promise.resolve();
+
+function serial<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pending.then(operation);
+  pending = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+function readStored(): Promise<unknown> {
+  return invoke("recent_directories_read");
+}
+
+export function readRecentDirectories(): Promise<RecentDirectory[]> {
+  return serial(async () => parseEntries(await readStored()));
+}
+
+async function update(
+  path: string,
+  record: boolean,
+): Promise<RecentDirectory[]> {
+  const normalized = normalizeRecentLocalPath(path, IS_WINDOWS);
+  if (normalized === null) throw new Error("Invalid local directory path");
+  return serial(async () => {
+    const entries = parseEntries(await readStored());
+    const key = comparisonKey(normalized);
+    const next = entries.filter((entry) => comparisonKey(entry.path) !== key);
+    if (record) {
+      next.unshift({
+        path: normalized,
+        accessedAt: Math.max(Date.now(), entries[0]?.accessedAt ?? 0),
+      });
+      if (next.length > LIMIT) next.pop();
+    }
+    await invoke<void>("recent_directories_write", { directories: next });
+    return next;
+  });
+}
+
+export function recordRecentDirectory(
+  path: string,
+): Promise<RecentDirectory[]> {
+  return update(path, true);
+}
+
+export function removeRecentDirectory(
+  path: string,
+): Promise<RecentDirectory[]> {
+  return update(path, false);
 }

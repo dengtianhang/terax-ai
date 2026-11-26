@@ -124,9 +124,9 @@ export async function acquireDocExtension(
       client: managed.client,
       documentUri: uri,
       rootPath: managed.root.replace(/\\/g, "/"),
-      onExternal: (extUri, line) => {
+      onExternal: (extUri, line, column) => {
         const target = fileUriToPath(extUri);
-        if (target) getLspNavigator()?.openFile(target, line);
+        if (target) getLspNavigator()?.openFile(target, line, column);
       },
     }),
     mod.languageServerWithTransport({
@@ -355,7 +355,7 @@ export function notifyDocumentSaved(path: string): void {
   }
 }
 
-export async function stopPresetSessions(presetId: string): Promise<void> {
+async function stopPresetSessions(presetId: string): Promise<void> {
   const targets = [...sessions.values()].filter(
     (m) => m.preset.id === presetId,
   );

@@ -1,11 +1,6 @@
-import {
-  LayoutTwoColumnIcon,
-  SourceCodeIcon,
-  ViewIcon,
-} from "@hugeicons/core-free-icons";
+import { LayoutTwoColumnIcon, SourceCodeIcon, ViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
 
 type Mode = "rendered" | "raw" | "split";
 
@@ -28,9 +23,8 @@ export function MarkdownViewToggle({
   renderedDisabled,
   renderedHint,
 }: Props) {
-  const { t } = useI18n();
   return (
-    <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-card/85 p-0.5 text-[11px] shadow-sm backdrop-blur">
+    <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-card/85 p-0.5 text-[11px] shadow-sm">
       <button
         type="button"
         onClick={() => onChange("raw")}
@@ -42,7 +36,7 @@ export function MarkdownViewToggle({
         )}
       >
         <HugeiconsIcon icon={SourceCodeIcon} size={12} strokeWidth={1.8} />
-        {t("common.raw")}
+        Raw
       </button>
       {showSplit && (
         <button
@@ -64,12 +58,10 @@ export function MarkdownViewToggle({
             size={12}
             strokeWidth={1.8}
           />
-          {t("common.split")}
+          Split
         </button>
       )}
-      {showSplit && (
-        <div aria-hidden="true" className="mx-0.5 h-4 w-px bg-border/70" />
-      )}
+      {showSplit && <div aria-hidden="true" className="mx-0.5 h-4 w-px bg-border/70" />}
       <button
         type="button"
         onClick={() => onChange("rendered")}
@@ -85,7 +77,7 @@ export function MarkdownViewToggle({
         )}
       >
         <HugeiconsIcon icon={ViewIcon} size={12} strokeWidth={1.8} />
-        {t("common.rendered")}
+        Rendered
       </button>
     </div>
   );

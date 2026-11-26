@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use terax_control_protocol::{
     ControlDescriptor, ControlRequest, ControlResponse, FrontendRequest, FrontendResponse,
     OpenParams, MAX_MESSAGE_BYTES, METHODS, METHOD_CAPABILITIES, METHOD_IDENTIFY, METHOD_OPEN,
@@ -17,6 +17,9 @@ use terax_control_protocol::{
 };
 
 use crate::modules::{fs, workspace};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod file_launch;
 
 const CONTROL_EVENT: &str = "terax:control-request";
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,9 +35,11 @@ struct RuntimeInfo {
     address: String,
     token: String,
     descriptor_path: PathBuf,
-    active_path: PathBuf,
+    publish_cli_descriptor: bool,
     cli_path: Option<PathBuf>,
     launcher_dir: Option<PathBuf>,
+    #[cfg(not(target_os = "macos"))]
+    file_launch: Option<file_launch::Registration>,
 }
 
 struct ControlCore {
@@ -70,6 +75,29 @@ pub struct ShellControlEnv {
 }
 
 impl ControlState {
+    pub fn mark_window_focused(&self) {
+        let Some(runtime) = self.0.runtime.get() else { return };
+        if self.0.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(registration) = &runtime.file_launch {
+            registration.mark_focused();
+        }
+        if runtime.publish_cli_descriptor && !owns_descriptor(&runtime.descriptor_path, &runtime.token) {
+            let descriptor = ControlDescriptor {
+                protocol: PROTOCOL_VERSION,
+                address: runtime.address.clone(),
+                token: runtime.token.clone(),
+                pid: std::process::id(),
+                app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            };
+            if let Err(error) = write_descriptor(&runtime.descriptor_path, &descriptor) {
+                log::warn!("could not publish focused Terax instance: {error}");
+            }
+        }
+    }
+
     pub fn shell_env(&self, pane_id: u32) -> Option<ShellControlEnv> {
         if self.0.shutting_down.load(Ordering::Acquire) {
             return None;
@@ -92,26 +120,13 @@ impl ControlState {
         self.0.frontend_ready.store(false, Ordering::Release);
         if let Some(runtime) = self.0.runtime.get() {
             remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
-            if remove_active_descriptor(&runtime.active_path, &runtime.token) {
-                promote_fallback_instance(&runtime.active_path, &runtime.token);
+            #[cfg(not(target_os = "macos"))]
+            if let Some(registration) = &runtime.file_launch {
+                registration.remove();
             }
             if let Some(dir) = &runtime.launcher_dir {
                 remove_launcher_dir(dir);
             }
-        }
-    }
-
-    pub fn mark_active(&self) {
-        let Some(runtime) = self.0.runtime.get() else { return; };
-        let descriptor = ControlDescriptor {
-            protocol: PROTOCOL_VERSION,
-            address: runtime.address.clone(),
-            token: runtime.token.clone(),
-            pid: std::process::id(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-        };
-        if let Err(error) = write_descriptor(&runtime.active_path, &descriptor) {
-            log::warn!("could not update active Terax instance: {error}");
         }
     }
 
@@ -120,59 +135,11 @@ impl ControlState {
     }
 }
 
-fn should_try_forward_descriptor<F>(descriptor: &ControlDescriptor, is_alive: F) -> bool
-where
-    F: FnOnce(u32) -> bool,
-{
-    is_alive(descriptor.pid)
-}
-
-pub fn try_forward_open(paths: &[String]) -> bool {
-    if paths.is_empty() { return false; }
-    let Ok((_, active)) = descriptor_paths() else { return false; };
-    let root = active.parent().map(Path::to_path_buf);
-    let mut descriptor_paths = vec![active.clone()];
-    if let Some(root) = &root { descriptor_paths.push(root.join("control.json")); }
-    if let Some(root) = root.map(|path| path.join("instances")) {
-        if let Ok(entries) = std::fs::read_dir(root) {
-            descriptor_paths.extend(entries.flatten().map(|entry| entry.path()));
-        }
-    }
-    for descriptor_path in descriptor_paths {
-        let Ok(bytes) = std::fs::read(&descriptor_path) else { continue; };
-        let Ok(descriptor) = serde_json::from_slice::<ControlDescriptor>(&bytes) else { continue; };
-        if !should_try_forward_descriptor(&descriptor, process_is_alive) {
-            let _ = std::fs::remove_file(&descriptor_path);
-            continue;
-        }
-        let Ok(address) = descriptor.address.parse() else { continue; };
-        let mut success = true;
-        for (index, path) in paths.iter().enumerate() {
-            let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(800)) else { success = false; break; };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-            let request = ControlRequest {
-                protocol: PROTOCOL_VERSION,
-                id: format!("launch-{}-{index}", std::process::id()),
-                token: descriptor.token.clone(),
-                method: METHOD_OPEN.to_string(),
-                params: serde_json::to_value(OpenParams { path: path.clone(), line: None, column: None, focus: true }).unwrap_or(Value::Null),
-                caller: Default::default(),
-            };
-            let Ok(mut bytes) = serde_json::to_vec(&request) else { success = false; break; };
-            bytes.push(b'\n');
-            if stream.write_all(&bytes).is_err() { success = false; break; }
-            let mut response = Vec::new();
-            if BufReader::new(stream).read_until(b'\n', &mut response).is_err() { success = false; break; }
-            let Ok(response) = serde_json::from_slice::<ControlResponse>(&response) else { success = false; break; };
-            if !response.ok { success = false; break; }
-        }
-        if success { return true; }
-    }
-    false
-}
-
-pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
+pub fn start(
+    app: tauri::AppHandle,
+    state: ControlState,
+    publish_cli_descriptor: bool,
+) -> Result<(), String> {
     if state.0.runtime.get().is_some() {
         return Err("control server already initialized".to_string());
     }
@@ -183,7 +150,7 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         .map_err(|error| format!("read local control address: {error}"))?
         .to_string();
     let token = generate_token()?;
-    let (descriptor_path, active_path) = descriptor_paths()?;
+    let descriptor_path = descriptor_path()?;
     sweep_stale_launcher_dirs(&descriptor_path);
     let cli_path = find_bundled_cli();
     let launcher_dir = cli_path.as_deref().and_then(|cli_path| {
@@ -203,24 +170,32 @@ pub fn start(app: tauri::AppHandle, state: ControlState) -> Result<(), String> {
         pid: std::process::id(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    if let Err(error) = write_descriptor(&descriptor_path, &descriptor) {
-        if let Some(dir) = &launcher_dir {
-            remove_launcher_dir(dir);
+    if publish_cli_descriptor {
+        if let Err(error) = write_descriptor(&descriptor_path, &descriptor) {
+            if let Some(dir) = &launcher_dir {
+                remove_launcher_dir(dir);
+            }
+            return Err(error);
         }
-        return Err(error);
     }
 
-    write_descriptor(&active_path, &descriptor)?;
-
+    #[cfg(not(target_os = "macos"))]
+    let file_launch = file_launch::Registration::new(&app.config().identifier, &address);
     if let Err(runtime) = state.0.runtime.set(RuntimeInfo {
         address,
         token,
         descriptor_path,
-        active_path,
+        publish_cli_descriptor,
         cli_path: cli_path.clone(),
         launcher_dir,
+        #[cfg(not(target_os = "macos"))]
+        file_launch,
     }) {
         remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
+        #[cfg(not(target_os = "macos"))]
+        if let Some(registration) = &runtime.file_launch {
+            registration.remove();
+        }
         if let Some(dir) = &runtime.launcher_dir {
             remove_launcher_dir(dir);
         }
@@ -390,6 +365,34 @@ fn route_request(
             "control server is not initialized",
         );
     };
+    #[cfg(not(target_os = "macos"))]
+    if request.method == file_launch::METHOD {
+        if !runtime.file_launch.as_ref().is_some_and(|registration| {
+            constant_time_eq(request.token.as_bytes(), registration.token().as_bytes())
+        }) {
+            return ControlResponse::failure(request.id, "unauthorized", "invalid file launch token");
+        }
+        let Ok(paths) = serde_json::from_value::<Vec<String>>(request.params) else {
+            return ControlResponse::failure(request.id, "invalid_params", "expected absolute file paths");
+        };
+        if paths.is_empty() || paths.len() > file_launch::MAX_FILES {
+            return ControlResponse::failure(request.id, "invalid_params", "invalid file count");
+        }
+        let mut verified = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !Path::new(&path).is_absolute() {
+                return ControlResponse::failure(request.id, "invalid_params", "expected absolute file paths");
+            }
+            match normalize_open_target(OpenParams { path, line: None, column: None, focus: true }) {
+                Ok((_, canonical)) => verified.push(fs::to_canon(canonical)),
+                Err((code, error)) => return ControlResponse::failure(request.id, code, error),
+            }
+        }
+        // The desktop launch token is separate from the terminal's CLI token.
+        // Opening an explicit file does not authorize its parent as a workspace.
+        request.params = json!(verified);
+        return forward_to_frontend(request, app, state);
+    }
     if !constant_time_eq(request.token.as_bytes(), runtime.token.as_bytes()) {
         return ControlResponse::failure(request.id, "unauthorized", "invalid control token");
     }
@@ -444,9 +447,18 @@ fn route_request(
 
 fn validate_open_params(
     params: OpenParams,
-    _app: &tauri::AppHandle,
+    app: &tauri::AppHandle,
 ) -> Result<OpenParams, (&'static str, String)> {
     let (mut params, canonical) = normalize_open_target(params)?;
+    let registry = app
+        .try_state::<workspace::WorkspaceRegistry>()
+        .ok_or_else(|| {
+            (
+                "internal_error",
+                "workspace registry is unavailable".to_string(),
+            )
+        })?;
+    require_authorized_open_target(&registry, &canonical)?;
     params.path = fs::to_canon(canonical);
     Ok(params)
 }
@@ -642,64 +654,44 @@ fn descriptor_path() -> Result<PathBuf, String> {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| format!("secure control directory {}: {error}", dir.display()))?;
     }
-    Ok(dir.join("instances").join(format!("{}.json", std::process::id())))
-}
-
-fn descriptor_paths() -> Result<(PathBuf, PathBuf), String> {
-    let instance = descriptor_path()?;
-    let instances = instance.parent().ok_or_else(|| "control descriptor path has no parent".to_string())?.to_path_buf();
-    std::fs::create_dir_all(&instances).map_err(|error| format!("create instance descriptor directory: {error}"))?;
-    let root = instances.parent().ok_or_else(|| "control instance directory has no parent".to_string())?.to_path_buf();
-    Ok((instance, root.join("active.json")))
+    Ok(dir.join("control.json"))
 }
 
 fn write_descriptor(path: &Path, descriptor: &ControlDescriptor) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "control descriptor path has no parent".to_string())?;
-    std::fs::create_dir_all(parent).map_err(|error| format!("create control descriptor directory: {error}"))?;
-    let mut bytes = serde_json::to_vec(descriptor).map_err(|error| format!("serialize control descriptor: {error}"))?;
-    bytes.push(b'\n');
-    std::fs::write(path, bytes).map_err(|error| format!("publish control descriptor: {error}"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "control descriptor path has no parent".to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("create control descriptor: {error}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("secure control descriptor: {error}"))?;
     }
-    Ok(())
+    serde_json::to_writer(&mut temp, descriptor)
+        .map_err(|error| format!("serialize control descriptor: {error}"))?;
+    temp.write_all(b"\n")
+        .map_err(|error| format!("write control descriptor: {error}"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|error| format!("sync control descriptor: {error}"))?;
+    fs::file::persist_atomic(temp, path).map_err(|error| format!("publish control descriptor: {error}"))
+}
+
+fn owns_descriptor(path: &Path, token: &str) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ControlDescriptor>(&bytes).ok())
+        .is_some_and(|descriptor| constant_time_eq(descriptor.token.as_bytes(), token.as_bytes()))
 }
 
 fn remove_own_descriptor(path: &Path, token: &str) {
-    let owned = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ControlDescriptor>(&bytes).ok())
-        .is_some_and(|descriptor| constant_time_eq(descriptor.token.as_bytes(), token.as_bytes()));
-    if owned {
+    if owns_descriptor(path, token) {
         let _ = std::fs::remove_file(path);
     }
 }
-
-fn remove_active_descriptor(path: &Path, token: &str) -> bool {
-    let owned = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ControlDescriptor>(&bytes).ok())
-        .is_some_and(|descriptor| constant_time_eq(descriptor.token.as_bytes(), token.as_bytes()));
-    if owned {
-        let _ = std::fs::remove_file(path);
-    }
-    owned
-}
-
-fn promote_fallback_instance(active_path: &Path, own_token: &str) {
-    let Some(instances) = active_path.parent().map(|root| root.join("instances")) else { return; };
-    let Ok(entries) = std::fs::read_dir(instances) else { return; };
-    for entry in entries.flatten() {
-        let Ok(bytes) = std::fs::read(entry.path()) else { continue; };
-        let Ok(descriptor) = serde_json::from_slice::<ControlDescriptor>(&bytes) else { continue; };
-        if descriptor.token == own_token || !process_is_alive(descriptor.pid) { continue; }
-        if write_descriptor(active_path, &descriptor).is_ok() { break; }
-    }
-}
-
 
 fn find_bundled_cli() -> Option<PathBuf> {
     let filename = if cfg!(windows) {
@@ -953,6 +945,8 @@ mod tests {
 
     #[test]
     fn shutdown_stops_advertising_shell_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let descriptor = temp.path().join("control.json");
         let state = ControlState::default();
         assert!(state
             .0
@@ -960,15 +954,21 @@ mod tests {
             .set(RuntimeInfo {
                 address: "127.0.0.1:4312".into(),
                 token: "a".repeat(64),
-                descriptor_path: PathBuf::from("unused-control.json"),
-                active_path: PathBuf::from("unused-active.json"),
+                descriptor_path: descriptor.clone(),
+                publish_cli_descriptor: true,
+                #[cfg(not(target_os = "macos"))]
+                file_launch: None,
                 cli_path: None,
                 launcher_dir: None,
             })
             .is_ok());
         assert!(state.shell_env(7).is_some());
+        state.mark_window_focused();
+        assert!(owns_descriptor(&descriptor, &"a".repeat(64)));
         state.shutdown();
         assert!(state.shell_env(7).is_none());
+        state.mark_window_focused();
+        assert!(!descriptor.exists());
     }
 
     #[test]
@@ -1039,20 +1039,6 @@ mod tests {
 
         remove_own_descriptor(&path, &descriptor.token);
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn forwarding_skips_descriptors_for_dead_processes() {
-        let descriptor = ControlDescriptor {
-            protocol: PROTOCOL_VERSION,
-            address: "127.0.0.1:4312".into(),
-            token: "a".repeat(64),
-            pid: 22,
-            app_version: "test".into(),
-        };
-
-        assert!(!should_try_forward_descriptor(&descriptor, |pid| pid != 22));
-        assert!(should_try_forward_descriptor(&descriptor, |pid| pid == 22));
     }
 
     #[cfg(unix)]

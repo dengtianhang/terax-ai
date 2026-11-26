@@ -1,27 +1,23 @@
-function webClipboard(): Clipboard | null {
-  if (typeof navigator === "undefined") return null;
-  return navigator.clipboard ?? null;
-}
+import { isTauri } from "@tauri-apps/api/core";
 
 export async function readTerminalClipboard(): Promise<string> {
   try {
-    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
-    return await readText();
-  } catch {}
-  try {
-    return (await webClipboard()?.readText()) ?? "";
+    if (isTauri()) {
+      const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+      return await readText();
+    }
+    return (await navigator.clipboard?.readText()) ?? "";
   } catch {
     return "";
   }
 }
 
 export async function writeTerminalClipboard(text: string): Promise<void> {
-  try {
+  if (isTauri()) {
     const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
     await writeText(text);
     return;
-  } catch {}
-  try {
-    await webClipboard()?.writeText(text);
-  } catch {}
+  }
+  if (!navigator.clipboard) throw new Error("Clipboard is unavailable");
+  await navigator.clipboard.writeText(text);
 }

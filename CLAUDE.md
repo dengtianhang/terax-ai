@@ -1,1 +1,1 @@
-docs/TERAX.md
+TERAX.md

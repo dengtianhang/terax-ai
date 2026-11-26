@@ -1,19 +1,22 @@
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
-use std::{fs, io::Write};
+use std::{fs, io::{Read, Write}};
 
 use serde::Serialize;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tempfile::NamedTempFile;
 
-use crate::modules::workspace::{resolve_path, WorkspaceEnv};
+use super::blocking;
+use super::index::FileIndexState;
+use super::mutate::note_changed;
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
 const FORCE_MAX_READ_BYTES: u64 = 50 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-const SHARING_RETRY_COUNT: usize = 5;
-const SHARING_RETRY_DELAY_MS: u64 = 40;
+static FILE_REPLACE: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -62,37 +65,69 @@ pub async fn fs_read_file(
     workspace: Option<WorkspaceEnv>,
     force: Option<bool>,
 ) -> Result<ReadResult, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
+    })
+    .await
 }
 
-fn retry_sharing_violation<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    for attempt in 0..=SHARING_RETRY_COUNT {
-        match operation() {
-            Ok(value) => return Ok(value),
-            Err(error) if is_sharing_violation(&error) && attempt < SHARING_RETRY_COUNT => {
-                std::thread::sleep(std::time::Duration::from_millis(SHARING_RETRY_DELAY_MS));
+#[tauri::command]
+pub async fn fs_read_binary(
+    app: tauri::AppHandle,
+    path: String,
+    workspace: Option<WorkspaceEnv>,
+) -> Result<Vec<u8>, String> {
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let registry = app.state::<WorkspaceRegistry>();
+        read_binary_authorized_sync(&resolve_path(&path, &workspace), registry.inner())
+    })
+    .await
+}
+
+fn read_binary_reader<R: Read>(reader: R) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_READ_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err("file exceeds binary preview limit".to_string());
+    }
+    Ok(bytes)
+}
+
+fn read_binary_sync(p: &Path) -> Result<Vec<u8>, String> {
+    let file = retry_sharing_violation(|| fs::File::open(p)).map_err(|e| e.to_string())?;
+    read_binary_reader(file)
+}
+fn read_binary_authorized_sync(
+    path: &Path,
+    registry: &WorkspaceRegistry,
+) -> Result<Vec<u8>, String> {
+    let canonical = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if !registry.is_authorized(&canonical) {
+        return Err("path is outside authorized workspace".to_string());
+    }
+    read_binary_sync(&canonical)
+}
+
+fn retry_sharing_violation<T>(mut read: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..5 {
+        match read() {
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
             }
-            Err(error) => return Err(error),
+            result => return result,
         }
     }
-    unreachable!()
+    read()
 }
 
-fn is_sharing_violation(error: &std::io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        error.raw_os_error() == Some(32)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = error;
-        false
-    }
-}
 
 fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
-    let meta = retry_sharing_violation(|| std::fs::metadata(p)).map_err(|e| {
+    let meta = retry_sharing_violation(|| fs::metadata(p)).map_err(|e| {
         log::debug!("fs_read_file stat({}) failed: {e}", p.display());
         e.to_string()
     })?;
@@ -107,7 +142,7 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
         return Ok(ReadResult::TooLarge { size, limit });
     }
 
-    let bytes = retry_sharing_violation(|| std::fs::read(p)).map_err(|e| {
+    let bytes = retry_sharing_violation(|| fs::read(p)).map_err(|e| {
         log::debug!("fs_read_file read({}) failed: {e}", p.display());
         e.to_string()
     })?;
@@ -129,19 +164,6 @@ fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
     }
 }
 
-#[tauri::command]
-pub async fn fs_read_binary(
-    path: String,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<Vec<u8>, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    let target = resolve_path(&path, &workspace);
-    let meta = retry_sharing_violation(|| fs::metadata(&target)).map_err(|e| e.to_string())?;
-    if meta.len() > FORCE_MAX_READ_BYTES {
-        return Err(format!("file exceeds {} MB", FORCE_MAX_READ_BYTES / 1024 / 1024));
-    }
-    retry_sharing_violation(|| fs::read(&target)).map_err(|e| e.to_string())
-}
 #[derive(Serialize, Clone)]
 struct FileWrittenEvent {
     path: String,
@@ -149,17 +171,72 @@ struct FileWrittenEvent {
     source: Option<String>,
 }
 
+pub(crate) fn persist_atomic(staged: NamedTempFile, target: &Path) -> std::io::Result<()> {
+    match staged.persist(target) {
+        Ok(_) => Ok(()),
+        #[cfg(windows)]
+        Err(error) if error.error.kind() == std::io::ErrorKind::CrossesDevices => {
+            persist_redirected(error.file, target)
+        }
+        Err(error) => Err(error.error),
+    }
+}
+
+#[cfg(windows)]
+fn persist_redirected(staged: NamedTempFile, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::OsString, io, os::windows::{ffi::OsStringExt, io::AsRawHandle}, path::PathBuf};
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED};
+
+    // MSIX can redirect the staging file to a different volume from the logical AppData directory.
+    let mut path = vec![0_u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            staged.as_file().as_raw_handle(),
+            path.as_mut_ptr(),
+            path.len() as u32,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let name = target.file_name().filter(|_| length < path.len())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid destination file path"))?;
+    let destination = PathBuf::from(OsString::from_wide(&path[..length])).with_file_name(name);
+    staged.persist(destination).map(|_| ()).map_err(|error| error.error)
+}
+
 /// Atomic write via O_EXCL tempfile in the target's parent, then rename.
 /// The random suffix is what blocks pre-staged symlink attacks.
-fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(
+    target: &Path,
+    content: &[u8],
+    expected: Option<&[u8]>,
+) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
     })?;
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.as_file_mut().write_all(content)?;
     tmp.as_file_mut().sync_all()?;
-    tmp.persist(target).map_err(|e| e.error)?;
-    Ok(())
+    let _replace = FILE_REPLACE
+        .lock()
+        .map_err(|_| std::io::Error::other("File write lock is unavailable"))?;
+    if let Some(expected) = expected {
+        let metadata = fs::symlink_metadata(target)?;
+        if !metadata.is_file() || metadata.len() != expected.len() as u64 {
+            return Err(std::io::Error::other("File changed on disk. Reload the diff."));
+        }
+        let mut actual = Vec::with_capacity(expected.len());
+        fs::File::open(target)?
+            .take(expected.len() as u64 + 1)
+            .read_to_end(&mut actual)?;
+        if actual != expected {
+            return Err(std::io::Error::other("File changed on disk. Reload the diff."));
+        }
+        tmp.as_file().set_permissions(metadata.permissions())?;
+    }
+    persist_atomic(tmp, target)
 }
 
 /// Returns the new mtime so the editor can track disk state for conflict
@@ -171,28 +248,29 @@ pub async fn fs_write_file(
     workspace: Option<WorkspaceEnv>,
     source: Option<String>,
     app: tauri::AppHandle,
+    index: tauri::State<'_, FileIndexState>,
 ) -> Result<u64, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    let target = resolve_path(&path, &workspace);
-    let original_permissions = fs::metadata(&target).ok().map(|m| m.permissions());
-    write_atomic(&target, content.as_bytes()).map_err(|e| {
-        log::warn!("fs_write_file({}) failed: {e}", target.display());
-        e.to_string()
-    })?;
+    let index = index.inner().clone();
+    let (path, mtime) = blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let target = resolve_path(&path, &workspace);
+        let original = fs::metadata(&target).ok();
+        write_atomic(&target, content.as_bytes(), None).map_err(|e| {
+            log::warn!("fs_write_file({}) failed: {e}", target.display());
+            e.to_string()
+        })?;
 
-    if let Some(perms) = original_permissions {
-        let _ = fs::set_permissions(&target, perms);
-    }
-    let mtime = fs::metadata(&target)
-        .map(|m| mtime_millis(&m))
-        .unwrap_or(0);
-    let _ = app.emit(
-        "fs:file-written",
-        FileWrittenEvent {
-            path: path.clone(),
-            source,
-        },
-    );
+        if let Some(perms) = original.as_ref().map(|m| m.permissions()) {
+            let _ = fs::set_permissions(&target, perms);
+        }
+        if original.is_none() {
+            note_changed(&index, &target);
+        }
+        let mtime = fs::metadata(&target).map(|m| mtime_millis(&m)).unwrap_or(0);
+        Ok((path, mtime))
+    })
+    .await?;
+    let _ = app.emit("fs:file-written", FileWrittenEvent { path, source });
 
     Ok(mtime)
 }
@@ -202,14 +280,21 @@ pub async fn fs_canonicalize(
     path: String,
     workspace: Option<WorkspaceEnv>,
 ) -> Result<String, String> {
-    let workspace = WorkspaceEnv::from_option(workspace);
-    let p = resolve_path(&path, &workspace);
-    let canon = std::fs::canonicalize(&p).map_err(|e| e.to_string())?;
-    Ok(super::to_canon(&canon))
+    blocking(move || {
+        let workspace = WorkspaceEnv::from_option(workspace);
+        let p = resolve_path(&path, &workspace);
+        let canon = std::fs::canonicalize(&p).map_err(|e| e.to_string())?;
+        Ok(super::to_canon(&canon))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
+    blocking(move || stat_path(path, workspace)).await
+}
+
+fn stat_path(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let p = resolve_path(&path, &workspace);
     let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
@@ -236,28 +321,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_stops_after_the_first_non_sharing_error() {
+    fn sharing_retry_preserves_other_errors() {
         let mut attempts = 0;
-        let error: std::io::Result<()> = retry_sharing_violation(|| {
+        let result: std::io::Result<()> = retry_sharing_violation(|| {
             attempts += 1;
-            Err(std::io::Error::other("not a sharing violation"))
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "fixture"))
         });
-
-        assert!(error.is_err());
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(attempts, 1);
     }
 
     #[cfg(windows)]
     #[test]
-    fn sharing_violation_retries_until_the_limit() {
-        let mut attempts = 0;
-        let error: std::io::Result<()> = retry_sharing_violation(|| {
-            attempts += 1;
-            Err(std::io::Error::from_raw_os_error(32))
+    fn read_file_recovers_after_windows_sharing_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.txt");
+        fs::write(&path, "fixture").unwrap();
+        let held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(32));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(65));
+            drop(held);
         });
-
-        assert!(error.is_err());
-        assert_eq!(attempts, SHARING_RETRY_COUNT + 1);
+        let result = read_file_sync(&path, false);
+        release.join().unwrap();
+        assert!(matches!(result.unwrap(), ReadResult::Text { content, .. } if content == "fixture"));
     }
 
     #[test]
@@ -322,10 +411,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("note.txt");
         std::fs::write(&target, b"old").unwrap();
-        write_atomic(&target, b"new").unwrap();
+        write_atomic(&target, b"new", None).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
+    #[test]
+    fn read_binary_rejects_path_outside_authorized_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outside.png");
+        std::fs::write(&file, b"PNG").unwrap();
+        let registry = WorkspaceRegistry::default();
+        assert!(read_binary_authorized_sync(&file, &registry).is_err());
+    }
+
+    #[test]
+    fn bounded_binary_reader_rejects_content_over_limit() {
+        let bytes = vec![1u8; (MAX_READ_BYTES + 1) as usize];
+        let error = read_binary_reader(std::io::Cursor::new(bytes)).unwrap_err();
+        assert!(error.contains("binary preview limit"));
+    }
+
+    #[test]
+    fn read_binary_returns_exact_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("image.png");
+        let expected = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a];
+        std::fs::write(&f, &expected).unwrap();
+        assert_eq!(read_binary_sync(&f).unwrap(), expected);
+    }
     #[cfg(unix)]
     #[test]
     fn does_not_follow_legacy_staging_symlink() {
@@ -339,7 +452,7 @@ mod tests {
         let legacy = dir.path().join(".note.txt.terax.tmp");
         symlink(&outside, &legacy).unwrap();
 
-        write_atomic(&target, b"payload").unwrap();
+        write_atomic(&target, b"payload", None).unwrap();
 
         assert_eq!(std::fs::read(&target).unwrap(), b"payload");
         // The pre-staged symlink target must not have been written through.

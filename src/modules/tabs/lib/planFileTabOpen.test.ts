@@ -105,6 +105,37 @@ describe("planFileTabOpen", () => {
 });
 
 describe("planMarkdownTabOpen", () => {
+  it("reuses an editor restored for the same Markdown file", () => {
+    const tabs: Tab[] = [terminal, {
+      id: 3,
+      kind: "editor",
+      spaceId: "one",
+      title: "README.md",
+      path: "/repo/README.md",
+      dirty: true,
+      preview: false,
+      markdownSplit: true,
+    }];
+
+    expect(planMarkdownTabOpen(tabs, "/repo/README.md", "one", () => 4))
+      .toEqual({ tabs, tabId: 3 });
+  });
+
+  it("pins an existing Markdown editor preview in place", () => {
+    const preview = {
+      id: 3,
+      kind: "editor" as const,
+      spaceId: "one",
+      title: "README.md",
+      path: "/repo/README.md",
+      dirty: false,
+      preview: true,
+    };
+
+    expect(planMarkdownTabOpen([preview], preview.path, "one", () => 4))
+      .toEqual({ tabs: [{ ...preview, preview: false }], tabId: 3 });
+  });
+
   it("reuses markdown tabs only within the requested space", () => {
     const tabs: Tab[] = [
       terminal,
@@ -127,7 +158,7 @@ describe("planMarkdownTabOpen", () => {
     expect(plan.tabs).toContainEqual(
       expect.objectContaining({
         id: 4,
-        kind: "editor",
+        kind: "markdown",
         path: "/repo/README.md",
         spaceId: "one",
       }),
@@ -153,7 +184,7 @@ describe("planMarkdownTabOpen", () => {
     expect(filePlan.tabs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          kind: "editor",
+          kind: "markdown",
           path: "/repo/README.md",
         }),
         expect.objectContaining({ kind: "editor", path: "/repo/main.rs" }),

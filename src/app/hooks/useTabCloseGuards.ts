@@ -2,6 +2,7 @@ import {
   type CloseManyHazards,
   type CloseManyKind,
   type CloseManyPending,
+  deletedPathTabs,
   evaluateCloseHazards,
   hasCloseManyHazards,
   hasNewCloseManyHazards,
@@ -11,6 +12,7 @@ import {
   type CloseTabsPlan,
   nextActiveInSpace,
   planCloseOtherTabs,
+  planCloseTabsToLeft,
   planCloseTabsToRight,
   type Tab,
 } from "@/modules/tabs";
@@ -25,6 +27,7 @@ type Params = {
   tabs: Tab[];
   activeId: number;
   disposeTab: (id: number) => void;
+  disposeDeletedTabs: (ids: number[]) => void;
   disposeTabs: (anchorId: number, plan: CloseTabsPlan) => void;
 };
 
@@ -37,6 +40,7 @@ export function useTabCloseGuards({
   tabs,
   activeId,
   disposeTab,
+  disposeDeletedTabs,
   disposeTabs,
 }: Params) {
   const tabsRef = useRef(tabs);
@@ -59,8 +63,6 @@ export function useTabCloseGuards({
 
   const handleClose = useCallback(
     async (id: number) => {
-      // Last tab in its space can't be closed (closeTab refuses). Skip the
-      // dialog entirely so confirming it doesn't appear to silently fail.
       if (nextActiveInSpace(tabs, id, true) === null) return;
       const t = tabs.find((x) => x.id === id);
       if (t?.kind === "editor" && t.dirty) {
@@ -105,9 +107,11 @@ export function useTabCloseGuards({
 
   const planCloseMany = useCallback(
     (kind: CloseManyKind, anchorId: number) =>
-      kind === "right"
-        ? planCloseTabsToRight(tabsRef.current, anchorId, activeIdRef.current)
-        : planCloseOtherTabs(tabsRef.current, anchorId, activeIdRef.current),
+      kind === "left"
+        ? planCloseTabsToLeft(tabsRef.current, anchorId, activeIdRef.current)
+        : kind === "right"
+          ? planCloseTabsToRight(tabsRef.current, anchorId, activeIdRef.current)
+          : planCloseOtherTabs(tabsRef.current, anchorId, activeIdRef.current),
     [],
   );
 
@@ -127,12 +131,24 @@ export function useTabCloseGuards({
       const hazards = await evaluateCloseMany(plan.closeIds);
       if (requestId !== closeManyRequestRef.current) return;
       if (hasCloseManyHazards(hazards)) {
-        setPendingCloseMany({ kind, anchorId, plan, ...hazards });
+        setPendingCloseMany({
+          kind,
+          anchorId,
+          plan,
+          ...hazards,
+        });
         return;
       }
       disposeTabs(anchorId, withCurrentActive(plan));
     },
     [disposeTabs, evaluateCloseMany, planCloseMany, withCurrentActive],
+  );
+
+  const handleCloseTabsToLeft = useCallback(
+    (anchorId: number) => {
+      void handleCloseMany("left", anchorId);
+    },
+    [handleCloseMany],
   );
 
   const handleCloseTabsToRight = useCallback(
@@ -196,30 +212,26 @@ export function useTabCloseGuards({
 
   const confirmDeleteClose = useCallback(() => {
     if (pendingDeleteTabs !== null) {
-      for (const id of pendingDeleteTabs) disposeTab(id);
+      disposeDeletedTabs(pendingDeleteTabs);
       setPendingDeleteTabs(null);
     }
-  }, [pendingDeleteTabs, disposeTab]);
+  }, [pendingDeleteTabs, disposeDeletedTabs]);
 
   const cancelDeleteClose = useCallback(() => {
     setPendingDeleteTabs(null);
   }, []);
 
-  const handlePathDeleted = useCallback(
-    (path: string) => {
-      const dirty: number[] = [];
-      for (const t of tabs) {
-        if (t.kind !== "editor") continue;
-        if (t.path !== path && !t.path.startsWith(`${path}/`)) continue;
-        if (t.dirty) {
-          dirty.push(t.id);
-        } else {
-          disposeTab(t.id);
-        }
+  const handlePathsDeleted = useCallback(
+    (paths: string[]) => {
+      const affected = deletedPathTabs(tabsRef.current, paths);
+      disposeDeletedTabs(affected.cleanIds);
+      if (affected.dirtyIds.length > 0) {
+        setPendingDeleteTabs((current) => [
+          ...new Set([...(current ?? []), ...affected.dirtyIds]),
+        ]);
       }
-      if (dirty.length > 0) setPendingDeleteTabs(dirty);
     },
-    [tabs, disposeTab],
+    [disposeDeletedTabs],
   );
 
   return {
@@ -229,6 +241,7 @@ export function useTabCloseGuards({
     pendingCloseMany,
     closeManyConfirming,
     handleClose,
+    handleCloseTabsToLeft,
     handleCloseTabsToRight,
     handleCloseOtherTabs,
     confirmClose,
@@ -239,7 +252,6 @@ export function useTabCloseGuards({
     cancelDeleteClose,
     confirmCloseMany,
     cancelCloseMany,
-    handlePathDeleted,
+    handlePathsDeleted,
   };
 }
-

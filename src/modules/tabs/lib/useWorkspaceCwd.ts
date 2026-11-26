@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useRef } from "react";
 import type { Tab } from "./useTabs";
 
 type Result = {
@@ -9,31 +9,29 @@ type Result = {
 export function useWorkspaceCwd(
   activeTab: Tab | undefined,
   tabs: Tab[],
-  home: string | null,
+  fallbackRoot: string | null,
+  scopeKey?: string,
+  resolveCwd?: (cwd: string) => string | null,
 ): Result {
-  const lastTerminalCwd = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (activeTab?.kind === "terminal" && activeTab.cwd) {
-      lastTerminalCwd.current = activeTab.cwd;
-    }
-  }, [activeTab]);
-
-  const explorerRoot = useMemo<string | null>(() => {
-    if (activeTab?.kind === "terminal" && activeTab.cwd) return activeTab.cwd;
-    if (lastTerminalCwd.current) return lastTerminalCwd.current;
-    const anyTerm = tabs.find((t) => t.kind === "terminal" && t.cwd);
-    if (anyTerm?.kind === "terminal" && anyTerm.cwd) return anyTerm.cwd;
-    return home;
-  }, [activeTab, tabs, home]);
-
+  const lastTerminalCwd = useRef({ scopeKey, cwd: null as string | null });
+  if (lastTerminalCwd.current.scopeKey !== scopeKey) {
+    lastTerminalCwd.current = { scopeKey, cwd: null };
+  }
+  const scopedActive = tabs.find((tab) => tab.id === activeTab?.id);
+  if (scopedActive?.kind === "terminal" && scopedActive.cwd) {
+    lastTerminalCwd.current.cwd = scopedActive.cwd;
+  }
+  const scope = lastTerminalCwd.current;
   const inheritedCwdForNewTab = useCallback((): string | undefined => {
-    if (activeTab?.kind === "terminal" && activeTab.cwd) return activeTab.cwd;
-    // Editor tabs inherit the last terminal's cwd (or workspace home), not
-    // the file's folder — opening a new terminal from a file shouldn't
-    // hijack the user's working directory context.
-    return lastTerminalCwd.current ?? home ?? undefined;
-  }, [activeTab, home]);
+    if (scope !== lastTerminalCwd.current) return undefined;
+    const terminal = tabs.find((tab) => tab.kind === "terminal" && tab.cwd);
+    const candidate =
+      scope.cwd ??
+      (terminal?.kind === "terminal" ? terminal.cwd : undefined) ??
+      fallbackRoot ??
+      undefined;
+    return candidate && resolveCwd ? (resolveCwd(candidate) ?? fallbackRoot ?? undefined) : candidate;
+  }, [scope, tabs, fallbackRoot, resolveCwd]);
 
-  return { explorerRoot, inheritedCwdForNewTab };
+  return { explorerRoot: fallbackRoot, inheritedCwdForNewTab };
 }

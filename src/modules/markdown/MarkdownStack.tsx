@@ -6,20 +6,26 @@ type Props = {
   tabs: Tab[];
   activeId: number;
   onSetMarkdownView: (id: number, mode: "rendered" | "raw") => void;
+  onSetMarkdownSplit: (id: number, enabled: boolean) => void;
 };
 
-export function MarkdownStack({ tabs, activeId, onSetMarkdownView }: Props) {
+export function MarkdownStack({
+  tabs,
+  activeId,
+  onSetMarkdownView,
+  onSetMarkdownSplit,
+}: Props) {
   const markdowns = tabs.filter(
-    (t): t is MarkdownTab => t.kind === "markdown" && !t.cold,
+    (tab): tab is MarkdownTab => tab.kind === "markdown" && !tab.cold,
   );
   if (markdowns.length === 0) return null;
   return (
     <div className="relative h-full w-full">
-      {markdowns.map((t) => {
-        const visible = t.id === activeId;
+      {markdowns.map((tab) => {
+        const visible = tab.id === activeId;
         return (
           <div
-            key={t.id}
+            key={tab.id}
             className={cn(
               "absolute inset-0",
               !visible && "invisible pointer-events-none",
@@ -27,9 +33,17 @@ export function MarkdownStack({ tabs, activeId, onSetMarkdownView }: Props) {
             aria-hidden={!visible}
           >
             <MarkdownPreviewPane
-              path={t.path}
+              path={tab.path}
               visible={visible}
-              onSetView={(mode) => onSetMarkdownView(t.id, mode)}
+              showSplit
+              onSetView={(mode) => {
+                if (mode === "split") {
+                  onSetMarkdownView(tab.id, "raw");
+                  onSetMarkdownSplit(tab.id, true);
+                } else {
+                  onSetMarkdownView(tab.id, mode);
+                }
+              }}
             />
           </div>
         );

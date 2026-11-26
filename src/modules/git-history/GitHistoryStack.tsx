@@ -1,4 +1,9 @@
 import type { GitHistoryTab, Tab } from "@/modules/tabs";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
+import { useWorkspaceEnvStore } from "@/modules/workspace";
+import { isWorkspaceReady } from "@/modules/spaces/lib/workspaceReady";
+import { repositoryContainsContext } from "@/modules/source-control/useSourceControl";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { GitHistoryPane, type GitHistorySearchHandle } from "./GitHistoryPane";
 
 type CommitFileDiffOpenInput = {
@@ -26,13 +31,37 @@ export function GitHistoryStack({
   const active = tabs.find(
     (t): t is GitHistoryTab => t.kind === "git-history" && t.id === activeId,
   );
-  if (!active) return null;
+  const space = useSpaces((state) => state.spaces.find((candidate) => candidate.id === active?.spaceId));
+  const hydrated = useSpaces((state) => state.hydrated);
+  const failed = useSpaces((state) => state.failedRootSpaceIds);
+  const env = useWorkspaceEnvStore((state) => state.env);
+  const ownerKey = active
+    ? `${active.id}\0${active.repoRoot}\0${space?.root ?? ""}\0${hydrated}\0${env.kind === "wsl" ? env.distro : "local"}`
+    : null;
+  const ownerRef = useRef(false);
+  useLayoutEffect(() => {
+    if (ownerKey === null) {
+      ownerRef.current = false;
+      return;
+    }
+    ownerRef.current = true;
+    return () => {
+      ownerRef.current = false;
+    };
+  }, [ownerKey]);
+  const isCurrent = useCallback(
+    () => ownerRef.current,
+    [],
+  );
+  if (!active || !space || !isWorkspaceReady(hydrated, space, env, failed) ||
+      !repositoryContainsContext(space.root, active.repoRoot)) return null;
   return (
     <GitHistoryPane
       key={active.id}
       repoRoot={active.repoRoot}
       onOpenCommitFile={onOpenCommitFile}
       onSearchHandle={onSearchHandle}
+      isCurrent={isCurrent}
     />
   );
 }
