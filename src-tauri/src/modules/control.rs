@@ -45,6 +45,8 @@ struct RuntimeInfo {
 struct ControlCore {
     runtime: OnceLock<RuntimeInfo>,
     frontend_ready: AtomicBool,
+    #[cfg(not(target_os = "macos"))]
+    launch_lock: Mutex<Option<std::fs::File>>,
     shutting_down: AtomicBool,
     active_connections: AtomicUsize,
     pending: Mutex<HashMap<String, SyncSender<FrontendResponse>>>,
@@ -58,6 +60,8 @@ impl Default for ControlState {
         Self(Arc::new(ControlCore {
             runtime: OnceLock::new(),
             frontend_ready: AtomicBool::new(false),
+            #[cfg(not(target_os = "macos"))]
+            launch_lock: Mutex::new(None),
             shutting_down: AtomicBool::new(false),
             active_connections: AtomicUsize::new(0),
             pending: Mutex::new(HashMap::new()),
@@ -75,6 +79,16 @@ pub struct ShellControlEnv {
 }
 
 impl ControlState {
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn hold_launch_lock(&self, lock: Option<std::fs::File>) {
+        *self.0.launch_lock.lock().expect("launch lock poisoned") = lock;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn release_launch_lock(&self) {
+        self.0.launch_lock.lock().expect("launch lock poisoned").take();
+    }
+
     pub fn mark_window_focused(&self) {
         let Some(runtime) = self.0.runtime.get() else { return };
         if self.0.shutting_down.load(Ordering::Acquire) {
@@ -118,6 +132,8 @@ impl ControlState {
     pub fn shutdown(&self) {
         self.0.shutting_down.store(true, Ordering::Release);
         self.0.frontend_ready.store(false, Ordering::Release);
+        #[cfg(not(target_os = "macos"))]
+        self.release_launch_lock();
         if let Some(runtime) = self.0.runtime.get() {
             remove_own_descriptor(&runtime.descriptor_path, &runtime.token);
             #[cfg(not(target_os = "macos"))]
@@ -366,16 +382,49 @@ fn route_request(
         );
     };
     #[cfg(not(target_os = "macos"))]
-    if request.method == file_launch::METHOD {
+    if matches!(
+        request.method.as_str(),
+        file_launch::METHOD | file_launch::WORKSPACE_METHOD
+    ) {
         if !runtime.file_launch.as_ref().is_some_and(|registration| {
             constant_time_eq(request.token.as_bytes(), registration.token().as_bytes())
         }) {
-            return ControlResponse::failure(request.id, "unauthorized", "invalid file launch token");
+            return ControlResponse::failure(
+                request.id,
+                "unauthorized",
+                "invalid desktop launch token",
+            );
         }
-        let Ok(paths) = serde_json::from_value::<Vec<String>>(request.params) else {
-            return ControlResponse::failure(request.id, "invalid_params", "expected absolute file paths");
+        let workspace_launch = request.method == file_launch::WORKSPACE_METHOD;
+        let (directory, paths) = if workspace_launch {
+            let Ok(params) = serde_json::from_value::<file_launch::WorkspaceRequest>(request.params)
+            else {
+                return ControlResponse::failure(
+                    request.id,
+                    "invalid_params",
+                    "expected a directory and file list",
+                );
+            };
+            let directory = if let Some(path) = params.directory {
+                match desktop_launch_directory(&path) {
+                    Ok(dir) => Some(dir),
+                    Err(error) => return ControlResponse::failure(request.id, "invalid_params", error),
+                }
+            } else {
+                None
+            };
+            (directory, params.files)
+        } else {
+            let Ok(paths) = serde_json::from_value::<Vec<String>>(request.params) else {
+                return ControlResponse::failure(
+                    request.id,
+                    "invalid_params",
+                    "expected absolute file paths",
+                );
+            };
+            (None, paths)
         };
-        if paths.is_empty() || paths.len() > file_launch::MAX_FILES {
+        if (!workspace_launch && paths.is_empty()) || paths.len() > file_launch::MAX_FILES {
             return ControlResponse::failure(request.id, "invalid_params", "invalid file count");
         }
         let mut verified = Vec::with_capacity(paths.len());
@@ -390,8 +439,16 @@ fn route_request(
         }
         // The desktop launch token is separate from the terminal's CLI token.
         // Opening an explicit file does not authorize its parent as a workspace.
-        request.params = json!(verified);
-        return forward_to_frontend(request, app, state);
+        request.params = if workspace_launch {
+            json!(file_launch::WorkspaceRequest { directory, files: verified })
+        } else {
+            json!(verified)
+        };
+        let response = forward_to_frontend(request, app, state);
+        if workspace_launch && response.ok {
+            focus_workspace_window(app);
+        }
+        return response;
     }
     if !constant_time_eq(request.token.as_bytes(), runtime.token.as_bytes()) {
         return ControlResponse::failure(request.id, "unauthorized", "invalid control token");
@@ -507,6 +564,47 @@ fn normalize_open_target(
     Ok((params, canonical))
 }
 
+#[cfg(not(target_os = "macos"))]
+fn focus_workspace_window(app: &tauri::AppHandle) {
+    let owner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = owner.get_webview_window("main") else {
+            return;
+        };
+        #[cfg(windows)]
+        if let Ok(hwnd) = window.hwnd() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+            };
+            // Restore and activate in one turn on the owning window thread.
+            unsafe {
+                if IsIconic(hwnd.0) != 0 {
+                    ShowWindow(hwnd.0, SW_RESTORE);
+                } else if IsWindowVisible(hwnd.0) == 0 {
+                    ShowWindow(hwnd.0, SW_SHOW);
+                }
+                SetForegroundWindow(hwnd.0);
+            }
+            return;
+        }
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn desktop_launch_directory(path: &str) -> Result<String, String> {
+    if path.len() > 16_384 || !Path::new(path).is_absolute() {
+        return Err("expected an absolute workspace directory".into());
+    }
+    let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if !path.is_dir() {
+        return Err("workspace path is not a directory".into());
+    }
+    Ok(fs::to_canon(path))
+}
+
 fn forward_to_frontend(
     request: ControlRequest,
     app: &tauri::AppHandle,
@@ -590,6 +688,10 @@ fn forward_to_frontend(
 #[tauri::command]
 pub fn control_frontend_ready(state: tauri::State<'_, ControlState>, ready: bool) {
     state.0.frontend_ready.store(ready, Ordering::Release);
+    #[cfg(not(target_os = "macos"))]
+    if ready {
+        state.release_launch_lock();
+    }
 }
 
 #[tauri::command]

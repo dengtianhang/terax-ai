@@ -23,3 +23,13 @@ export function fileUriToPath(uri: string): string | null {
   if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
   return p;
 }
+
+export function filePathKey(path: string): string {
+  if (/^[a-z]:[\\/]/i.test(path) || path.startsWith("\\\\")) {
+    // File names can be case-sensitive even on Windows.
+    return path
+      .replace(/\\/g, "/")
+      .replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
+  }
+  return path;
+}

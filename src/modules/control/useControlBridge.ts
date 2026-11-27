@@ -1,5 +1,9 @@
+import { filePathKey } from "@/modules/lsp/lib/uri";
+import type { SpaceMeta } from "@/modules/spaces/lib/store";
+import { useSpaces } from "@/modules/spaces/lib/useSpaces";
 import { DEFAULT_SPACE_ID, type Tab } from "@/modules/tabs/lib/useTabs";
 import { currentWorkspaceEnv } from "@/modules/workspace";
+import { workspaceCanonicalToLogical } from "@/modules/workspace/env";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -39,7 +43,10 @@ type UseControlBridgeOptions = {
   activeTabIdRef: RefObject<number>;
   activeSpaceIdRef: RefObject<string | null>;
   onOpen: (request: OpenRequest & { spaceId: string }) => number | null;
-  onLaunchFiles?: (paths: string[]) => void;
+  onLaunchFiles?: (
+    paths: string[],
+    target?: Pick<SpaceMeta, "id" | "env">,
+  ) => void;
 };
 
 class RequestError extends Error {
@@ -81,6 +88,21 @@ export function parseOpenRequest(params: unknown): OpenRequest {
   };
 }
 
+export function findLaunchWorkspace(
+  directory: string,
+  state: Pick<
+    ReturnType<typeof useSpaces.getState>,
+    "spaces" | "activeId" | "failedRootSpaceIds"
+  >,
+): SpaceMeta | undefined {
+  const space = state.spaces.find((space) => space.id === state.activeId);
+  if (!space?.root || state.failedRootSpaceIds.has(space.id)) return undefined;
+  const logical = workspaceCanonicalToLogical(directory, space.env);
+  return logical !== null && filePathKey(logical) === filePathKey(space.root)
+    ? space
+    : undefined;
+}
+
 const setFrontendReady = createReadinessQueue((ready) =>
   invoke("control_frontend_ready", { ready }),
 );
@@ -113,6 +135,36 @@ export function useControlBridge({
 
     const handleRequest = async (request: ControlRequest) => {
       try {
+        if (request.method === "launch_workspace") {
+          const params = request.params as {
+            directory?: unknown;
+            files?: unknown;
+          } | null;
+          const directory = params?.directory;
+          const files = params?.files;
+          if (
+            (directory !== null && typeof directory !== "string") ||
+            !Array.isArray(files) ||
+            !files.every((file): file is string => typeof file === "string")
+          ) {
+            throw new RequestError(
+              "invalid_params",
+              "expected a directory and file list",
+            );
+          }
+          const spaces = useSpaces.getState();
+          const target =
+            directory === null ? undefined : findLaunchWorkspace(directory, spaces);
+          if (directory !== null && !target) {
+            throw new RequestError(
+              "workspace_not_open",
+              "Terax has no space for this directory",
+            );
+          }
+          if (files.length > 0) onLaunchFiles?.(files, target);
+          await respond(request.id, { ok: true });
+          return;
+        }
         if (request.method === "launch_files") {
           const paths = request.params;
           if (!onLaunchFiles || currentWorkspaceEnv().kind !== "local" ||

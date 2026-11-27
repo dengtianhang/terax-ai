@@ -1019,12 +1019,12 @@ export function useTabs(
   // batch that opens a markdown file before a regular one (multi-file "Open
   // With") would otherwise have the queued markdown update clobbered by
   // openFileTab's setTabs(plan.tabs), which is built from the stale ref.
-  const newMarkdownTab = useCallback((path: string) => {
+  const newMarkdownTab = useCallback((path: string, spaceId?: string) => {
     const curr = tabsRef.current;
     const plan = planMarkdownTabOpen(
       curr,
       path,
-      activeSpaceIdRef.current,
+      spaceId ?? activeSpaceIdRef.current,
       () => nextIdRef.current++,
     );
     if (plan.tabs !== curr) {

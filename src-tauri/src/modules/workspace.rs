@@ -217,6 +217,10 @@ fn is_usable_launch_dir(path: &Path) -> bool {
     if is_executable_dir(path) {
         return false;
     }
+    #[cfg(windows)]
+    if is_shortcut_dir(path) {
+        return false;
+    }
     let s = path.to_string_lossy();
     if s.contains(".app/Contents/") {
         return false;
@@ -239,7 +243,35 @@ fn is_executable_dir(path: &Path) -> bool {
     let Some(exe_dir) = exe.parent() else {
         return false;
     };
-    match (std::fs::canonicalize(path), std::fs::canonicalize(exe_dir)) {
+    same_directory(path, exe_dir)
+}
+
+#[cfg(windows)]
+fn is_shortcut_dir(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Globalization::lstrlenW;
+    use windows_sys::Win32::System::Threading::{
+        GetStartupInfoW, STARTF_TITLEISLINKNAME, STARTUPINFOW,
+    };
+
+    let mut startup = STARTUPINFOW::default();
+    // Windows supplies a NUL-terminated shortcut path when this flag is set.
+    let shortcut = unsafe {
+        GetStartupInfoW(&mut startup);
+        if startup.dwFlags & STARTF_TITLEISLINKNAME == 0 || startup.lpTitle.is_null() {
+            return false;
+        }
+        let len = lstrlenW(startup.lpTitle) as usize;
+        PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(
+            startup.lpTitle,
+            len,
+        )))
+    };
+    shortcut.parent().is_some_and(|folder| same_directory(path, folder))
+}
+
+fn same_directory(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }

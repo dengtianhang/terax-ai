@@ -1,5 +1,6 @@
 import { consumeLaunchFiles } from "@/lib/launchDir";
 import { isMarkdownPath } from "@/lib/utils";
+import type { SpaceMeta } from "@/modules/spaces/lib/store";
 import {
   currentWorkspaceEnv,
   workspaceCanonicalToLogical,
@@ -9,24 +10,24 @@ import { useCallback, useEffect } from "react";
 
 export function useLaunchFiles(
   booted: boolean,
-  openFileTab: (path: string, pin: boolean) => void,
-  newMarkdownTab: (path: string) => void,
+  openFileTab: (path: string, pin: boolean, options?: { spaceId?: string }) => void,
+  newMarkdownTab: (path: string, spaceId?: string) => void,
 ) {
   const handleOpenFile = useCallback(
-    (path: string, pin?: boolean) => {
+    (path: string, pin?: boolean, spaceId?: string) => {
       // Markdown starts in rendered view; other files default to preview.
-      if (isMarkdownPath(path)) newMarkdownTab(path);
-      else openFileTab(path, pin ?? false);
+      if (isMarkdownPath(path)) newMarkdownTab(path, spaceId);
+      else openFileTab(path, pin ?? false, { spaceId });
     },
     [openFileTab, newMarkdownTab],
   );
   const openLaunchFiles = useCallback(
-    (paths: string[]) => {
-      const env = currentWorkspaceEnv();
+    (paths: string[], target?: Pick<SpaceMeta, "id" | "env">) => {
+      const env = target?.env ?? currentWorkspaceEnv();
       for (const path of paths) {
         const logical =
           env.kind === "wsl" ? workspaceCanonicalToLogical(path, env) : path;
-        if (logical !== null) handleOpenFile(logical, true);
+        if (logical !== null) handleOpenFile(logical, true, target?.id);
       }
     },
     [handleOpenFile],

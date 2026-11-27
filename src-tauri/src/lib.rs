@@ -364,6 +364,28 @@ pub fn run() {
     workspace::init_launch_cwd(cli_dir.as_deref());
     let project_dir = cli_dir.clone().or_else(|| workspace::project_launch_cwd().map(fs::to_canon));
     let control_state = control::ControlState::default();
+    #[cfg(not(target_os = "macos"))]
+    match control::file_launch::reuse_workspace(
+        &application.config().identifier,
+        project_dir.as_deref(),
+        &launch.files,
+    ) {
+        control::file_launch::WorkspaceStart::Reuse => return,
+        control::file_launch::WorkspaceStart::Start(lock) => control_state.hold_launch_lock(lock),
+    }
+    // Keep one writer for the shared Spaces store while other projects open.
+    #[cfg(not(target_os = "macos"))]
+    let (temporary_window, _workspace_store_lock) = if temporary_window {
+        (true, None)
+    } else {
+        match control::file_launch::lock_workspace_store(&application.config().identifier) {
+            Ok(lock) => (lock.is_none(), lock),
+            Err(error) => {
+                log::warn!("could not coordinate workspace persistence: {error}");
+                (false, None)
+            }
+        }
+    };
     let control_for_setup = control_state.clone();
 
     let builder = tauri::Builder::default()
@@ -418,6 +440,8 @@ pub fn run() {
             modules::window_presentation::macos::install(_app.handle());
             if let Err(error) = control::start(_app.handle().clone(), control_for_setup.clone(), !temporary_window) {
                 log::warn!("could not start Terax control server: {error}");
+                #[cfg(not(target_os = "macos"))]
+                control_for_setup.release_launch_lock();
             }
             if let Some(main) = _app.get_webview_window("main") {
                 if let Some(placement) = placement.as_ref() {

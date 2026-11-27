@@ -72,6 +72,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 bytes = "1"
 futures-util = "0.3"
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+sha2 = "0.10"
 tempfile = "3"
 which = "8.0.4"
 
@@ -111,6 +112,7 @@ reqwest = { version = "0.13", default-features = false, features = ["system-prox
 windows-sys = { version = "0.61", features = [
 	"Wdk_System_SystemServices",
 	"Win32_Foundation",
+	"Win32_Globalization",
 	"Win32_Security",
 	"Win32_Storage_FileSystem",
 	"Win32_System_Console",
@@ -122,6 +124,7 @@ windows-sys = { version = "0.61", features = [
 	"Win32_System_Threading",
 	"Win32_System_Diagnostics_ToolHelp",
 	"Win32_UI_Shell",
+	"Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
