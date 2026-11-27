@@ -1,3 +1,4 @@
+import { getCurrentText, getText, type Locale, useI18n } from "@/lib/i18n";
 import {
   Command,
   CommandDialog,
@@ -61,6 +62,7 @@ export function CommandPalette({
   onOpenContentHit,
   insertCommand,
 }: Props) {
+  const { locale, tt } = useI18n();
   const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState("");
   const [value, setValue] = useState("");
@@ -94,8 +96,8 @@ export function CommandPalette({
 
   const rankedCommands = useMemo(() => {
     if (inThemes || parsed.mode !== "commands") return [];
-    return rankCommands(commandItems, parsed.term, mru);
-  }, [commandItems, parsed.term, parsed.mode, inThemes, mru]);
+    return rankCommands(commandItems, parsed.term, mru, locale);
+  }, [commandItems, parsed.term, parsed.mode, inThemes, mru, locale]);
 
   const themes = useMemo(() => {
     if (!inThemes) return [];
@@ -188,8 +190,8 @@ export function CommandPalette({
       const version = contentVersion.current;
       handleOpenChange(false);
       void onOpenContentHit(scope, hit, () => contentVersion.current === version).then((result) => {
-        if (result === "unavailable") toast.error("Search result is unavailable. Refresh search and try again.");
-      }).catch(() => toast.error("Search result is unavailable. Refresh search and try again."));
+        if (result === "unavailable") toast.error(getCurrentText("Search result is unavailable. Refresh search and try again."));
+      }).catch(() => toast.error(getCurrentText("Search result is unavailable. Refresh search and try again.")));
     },
     [content.scope, onOpenContentHit, handleOpenChange],
   );
@@ -223,19 +225,19 @@ export function CommandPalette({
   );
 
   const placeholder = inThemes
-    ? "Search themes..."
+    ? tt("Search themes...")
     : parsed.mode === "content"
-      ? "Find text in files..."
+      ? tt("Find text in files...")
       : parsed.mode === "history"
-        ? "Search command history..."
-        : "Type a command, > for history, # to find in files";
+        ? tt("Search command history...")
+        : tt("Type a command, > for history, # to find in files");
 
   return (
     <CommandDialog
       open={open}
       onOpenChange={handleOpenChange}
-      title="Command Palette"
-      description="Run a command, switch theme, or search your workspace."
+      title={tt("Command Palette")}
+      description={tt("Run a command, switch theme, or search your workspace.")}
       className="top-1/2 w-[min(680px,calc(100vw-32px))] -translate-y-1/2"
     >
       <Command
@@ -258,7 +260,7 @@ export function CommandPalette({
         <ScrollArea className="max-h-[420px]">
           <CommandList className="max-h-none overflow-visible pr-3">
             {inThemes ? (
-              <CommandGroup heading="Themes">
+              <CommandGroup heading={tt("Themes")}>
                 <CommandItem
                   value="theme:back"
                   onSelect={exitThemes}
@@ -269,7 +271,7 @@ export function CommandPalette({
                     size={14}
                     strokeWidth={1.75}
                   />
-                  <span>Back</span>
+                  <span>{tt("Back")}</span>
                 </CommandItem>
                 {themes.map((t) => (
                   <CommandItem
@@ -289,7 +291,7 @@ export function CommandPalette({
                     ) : null}
                   </CommandItem>
                 ))}
-                {themes.length === 0 ? <StatusItem label="No themes" /> : null}
+                {themes.length === 0 ? <StatusItem label={tt("No themes")} /> : null}
               </CommandGroup>
             ) : parsed.mode === "commands" ? (
               rankedCommands.length === 0 ? (
@@ -299,7 +301,7 @@ export function CommandPalette({
                   const rows = rankedCommands.filter((a) => a.group === group);
                   if (rows.length === 0) return null;
                   return (
-                    <CommandGroup key={group} heading={group}>
+                    <CommandGroup key={group} heading={tt(group)}>
                       {rows.map((item) => (
                         <ActionItem
                           key={item.id}
@@ -316,24 +318,24 @@ export function CommandPalette({
                 })
               )
             ) : parsed.mode === "content" ? (
-              <CommandGroup heading="Contents">
+              <CommandGroup heading={tt("Contents")}>
                 {!searchScope ? (
-                  <StatusItem label="No workspace root" />
+                  <StatusItem label={tt("No workspace root")} />
                 ) : content.query.length < CONTENT_SEARCH_MIN_QUERY || !content.query.trim() ? (
-                  <StatusItem label="Type at least 2 characters" />
+                  <StatusItem label={tt("Type at least 2 characters")} />
                 ) : (
                   <AsyncBody
                     loading={content.loading}
                     error={content.error}
                     empty={content.results.length === 0 && !content.partial}
-                    emptyLabel="No matches"
+                    emptyLabel={tt("No matches")}
                     onRetry={content.retry}
                   >
                     {content.partial ? <>
-                      <StatusItem label="Search incomplete. Some files could not be read." />
-                      <CommandItem value="content:retry" onSelect={content.retry} className="text-[12.5px]"><span>Retry</span></CommandItem>
+                      <StatusItem label={tt("Search incomplete. Some files could not be read.")} />
+                      <CommandItem value="content:retry" onSelect={content.retry} className="text-[12.5px]"><span>{tt("Retry")}</span></CommandItem>
                     </> : null}
-                    {content.limited ? <StatusItem label="80 matching lines shown. Narrow your search." /> : null}
+                    {content.limited ? <StatusItem label={tt("80 matching lines shown. Narrow your search.")} /> : null}
                     {content.results.map((hit) => (
                       <CommandItem
                         key={`${hit.path}:${hit.line}`}
@@ -357,15 +359,15 @@ export function CommandPalette({
                 )}
               </CommandGroup>
             ) : parsed.mode === "history" ? (
-              <CommandGroup heading="Command history">
+              <CommandGroup heading={tt("Command history")}>
                 {!insertCommand ? (
-                  <StatusItem label="Open a terminal to run history" />
+                  <StatusItem label={tt("Open a terminal to run history")} />
                 ) : (
                   <AsyncBody
                     loading={history.loading}
                     error={history.error}
                     empty={history.results.length === 0}
-                    emptyLabel="No history"
+                    emptyLabel={tt("No history")}
                     onRetry={history.retry}
                   >
                     {history.results.map((cmd) => (
@@ -390,7 +392,7 @@ export function CommandPalette({
                 )}
               </CommandGroup>
             ) : (
-              <CommandGroup heading="Search modes">
+              <CommandGroup heading={tt("Search modes")}>
                 {MODE_HINTS.map((hint) => (
                   <CommandItem
                     key={hint.sigil}
@@ -401,7 +403,7 @@ export function CommandPalette({
                     <kbd className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
                       {hint.sigil}
                     </kbd>
-                    <span>{hint.label}</span>
+                    <span>{tt(hint.label)}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>
@@ -417,13 +419,20 @@ function rankCommands(
   items: PaletteItem[],
   term: string,
   mru: Record<string, number>,
+  locale: Locale,
 ): PaletteItem[] {
   if (!term) {
     return [...items].sort((a, b) => mruRank(mru, b.id) - mruRank(mru, a.id));
   }
   const scored: { item: PaletteItem; s: number }[] = [];
   for (const item of items) {
-    const s = fuzzyBest(term, [item.title, item.group, ...(item.keywords ?? [])]);
+    const s = fuzzyBest(term, [
+      getText("en-US", item.title, item.titleValues),
+      getText(locale, item.title, item.titleValues),
+      item.group,
+      getText(locale, item.group),
+      ...(item.keywords ?? []),
+    ]);
     if (s !== null) scored.push({ item, s });
   }
   scored.sort(
@@ -441,6 +450,7 @@ function ActionItem({
   shortcutLabel: string | null;
   onRun: () => void;
 }) {
+  const { tt } = useI18n();
   const rightLabel = item.disabledReason ?? item.trailing ?? shortcutLabel;
   return (
     <CommandItem
@@ -457,12 +467,12 @@ function ActionItem({
           className="text-muted-foreground"
         />
       ) : null}
-      <span className="truncate">{item.title}</span>
+      <span className="truncate">{tt(item.title, item.titleValues)}</span>
       {rightLabel ? (
         <CommandShortcut
           className={item.disabledReason ? "normal-case tracking-normal" : ""}
         >
-          {rightLabel}
+          {tt(rightLabel)}
         </CommandShortcut>
       ) : null}
     </CommandItem>
@@ -484,17 +494,18 @@ function AsyncBody({
   onRetry: () => void;
   children: React.ReactNode;
 }) {
+  const { tt } = useI18n();
   if (error) {
     return (
       <>
-        <StatusItem label="Search failed" tone="error" />
+        <StatusItem label={tt("Search failed")} tone="error" />
         <CommandItem value="retry" onSelect={onRetry} className="text-[12.5px]">
-          <span>Retry</span>
+          <span>{tt("Retry")}</span>
         </CommandItem>
       </>
     );
   }
-  if (empty && loading) return <StatusItem label="Searching..." />;
+  if (empty && loading) return <StatusItem label={tt("Searching...")} />;
   if (empty) return <StatusItem label={emptyLabel} />;
   return <>{children}</>;
 }
@@ -530,10 +541,11 @@ function StatusItem({
 }
 
 function EmptyHint() {
+  const { tt } = useI18n();
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-10 text-center text-sm text-muted-foreground">
       <HugeiconsIcon icon={CommandIcon} size={18} strokeWidth={1.5} />
-      <span>No commands found. Type ? to see search modes.</span>
+      <span>{tt("No commands found. Type ? to see search modes.")}</span>
     </div>
   );
 }

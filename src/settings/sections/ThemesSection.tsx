@@ -165,11 +165,11 @@ export function ThemesSection() {
 
       {backdrop === "none" ? null : (
         <SettingRow
-          title={backdrop === "mica" ? "Mica background" : "Window vibrancy"}
+          title={backdrop === "mica" ? tt("Mica background") : tt("Window vibrancy")}
           description={
             backdrop === "mica"
-              ? "Blend the header, status bar and gutters into the desktop wallpaper. Windows 11 only."
-              : "Frost the header, status bar and gutters over what is behind the window. Panes stay solid."
+              ? tt("Blend the header, status bar and gutters into the desktop wallpaper. Windows 11 only.")
+              : tt("Frost the header, status bar and gutters over what is behind the window. Panes stay solid.")
           }
         >
           <Switch
@@ -209,7 +209,7 @@ export function ThemesSection() {
               className="h-7 px-2 text-[11px]"
               onClick={onPickThemeFile}
             >
-              Import .terax-theme
+              {tt("Import .terax-theme")}
             </Button>
           </div>
           <input
@@ -274,7 +274,7 @@ export function ThemesSection() {
                   </span>
                   {t.description ? (
                     <span className="truncate text-[11px] text-muted-foreground">
-                      {t.description}
+                      {isCustom ? t.description : tt(t.description)}
                     </span>
                   ) : null}
                 </div>
@@ -282,7 +282,7 @@ export function ThemesSection() {
                   <span className="ml-1 flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                     <span
                       role="button"
-                      aria-label={`Edit ${t.name}`}
+                      aria-label={tt("Edit {name}", { name: t.name })}
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -297,7 +297,7 @@ export function ThemesSection() {
                     </span>
                     <span
                       role="button"
-                      aria-label={`Remove ${t.name}`}
+                      aria-label={tt("Remove {name}", { name: t.name })}
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-destructive"
                       onClick={(e) => {
                         e.stopPropagation();
@@ -319,7 +319,7 @@ export function ThemesSection() {
           <div className="flex min-w-0 flex-col">
         <Label>{tt("Editor theme")}</Label>
             <span className="text-[11px] text-muted-foreground">
-              Syntax colors for the code editor. Auto follows the app theme.
+              {tt("Syntax colors for the code editor. Auto follows the app theme.")}
             </span>
           </div>
           <Select
@@ -331,7 +331,7 @@ export function ThemesSection() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={EDITOR_THEME_AUTO} className="text-[12px]">
-                Auto (match app theme)
+                {tt("Auto (match app theme)")}
               </SelectItem>
               <SelectSeparator />
               {[...EDITOR_THEMES]
@@ -377,7 +377,7 @@ export function ThemesSection() {
                 className="h-7 px-2 text-[11px] text-muted-foreground hover:text-destructive"
                 onClick={() => void onRemoveBackground()}
               >
-                Remove
+                {tt("Remove")}
               </Button>
             ) : null}
             <Button
@@ -386,7 +386,7 @@ export function ThemesSection() {
               className="h-7 px-2 text-[11px]"
               onClick={onPickBgFile}
             >
-              {backgroundKind === "image" ? "Replace image" : "Choose image"}
+              {backgroundKind === "image" ? tt("Replace image") : tt("Choose image")}
             </Button>
             <input
               ref={bgInputRef}
@@ -409,7 +409,7 @@ export function ThemesSection() {
           <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
             <div className="flex items-center justify-between gap-3">
               <span className="text-[11.5px] text-muted-foreground">
-                Opacity
+                {tt("Opacity")}
               </span>
               <span className="tabular-nums text-[11px] text-muted-foreground">
                 {Math.round(backgroundOpacity * 100)}%
@@ -423,7 +423,7 @@ export function ThemesSection() {
               onValueChange={(v) => void setBackgroundOpacity(v[0] ?? 0)}
             />
             <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-[11.5px] text-muted-foreground">Blur</span>
+              <span className="text-[11.5px] text-muted-foreground">{tt("Blur")}</span>
               <span className="tabular-nums text-[11px] text-muted-foreground">
                 {backgroundBlur}px
               </span>
@@ -438,8 +438,7 @@ export function ThemesSection() {
           </div>
         ) : (
           <p className="text-[11px] text-muted-foreground">
-            Drop an image here or pick one. Stored locally; doesn't affect the
-            default look until set.
+            {tt("Drop an image here or pick one. Stored locally; doesn't affect the default look until set.")}
           </p>
         )}
       </div>

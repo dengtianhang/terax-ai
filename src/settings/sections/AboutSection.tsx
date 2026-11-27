@@ -22,7 +22,7 @@ const PLATFORM_LABEL: Record<string, string> = {
 };
 
 export function AboutSection() {
-  const { t } = useI18n();
+  const { t, tt } = useI18n();
   const [version, setVersion] = useState("");
   const [name, setName] = useState("Terax");
   const [build, setBuild] = useState("");
@@ -34,20 +34,20 @@ export function AboutSection() {
   const ready = status.kind === "ready";
   const checkLabel =
     status.kind === "uptodate"
-      ? "You're up to date"
+      ? tt("You're up to date")
       : status.kind === "error"
-        ? "Check failed — retry"
+        ? tt("Check failed — retry")
         : checking
-          ? "Checking…"
+          ? tt("Checking…")
           : downloading
-            ? "Downloading…"
+            ? tt("Downloading…")
             : ready
-              ? "Restart to install"
+              ? tt("Restart to install")
               : available
-                ? `Install v${status.update.version}`
+                ? tt("Install v{version}", { version: status.update.version })
                 : manualAvailable
-                  ? `Update to v${status.info.version}`
-                  : "Check for updates";
+                  ? tt("Update to v{version}", { version: status.info.version })
+                  : tt("Check for updates");
   const onUpdateClick = () => {
     if (available) void install();
     else void check({ manual: true });
@@ -77,7 +77,7 @@ export function AboutSection() {
             {name}
           </span>
           <span className="text-[11px] text-muted-foreground">
-            Open-source AI-native terminal emulator
+            {tt("Open-source AI-native terminal emulator")}
           </span>
           <span className="mt-1 font-mono text-[11px] text-muted-foreground">
             v{version || "—"}
@@ -86,18 +86,18 @@ export function AboutSection() {
       </div>
 
       <dl className="grid grid-cols-[110px_1fr] gap-y-2.5 text-[12px]">
-        <dt className="text-muted-foreground">Build</dt>
+        <dt className="text-muted-foreground">{tt("Build")}</dt>
         <dd className="font-mono text-[11.5px]">
           {build ? `${build} · v${version}` : `v${version}`}
         </dd>
 
-        <dt className="text-muted-foreground">Bundle ID</dt>
+        <dt className="text-muted-foreground">{tt("Bundle ID")}</dt>
         <dd className="font-mono text-[11.5px]">app.crynta.terax</dd>
 
-        <dt className="text-muted-foreground">License</dt>
+        <dt className="text-muted-foreground">{tt("License")}</dt>
         <dd>Apache 2.0</dd>
 
-        <dt className="text-muted-foreground">Source code</dt>
+        <dt className="text-muted-foreground">{tt("Source code")}</dt>
         <dd>
           <button
             type="button"
@@ -108,7 +108,7 @@ export function AboutSection() {
             crynta/terax-ai
           </button>
         </dd>
-        <dt className="text-muted-foreground">Website</dt>
+        <dt className="text-muted-foreground">{tt("Website")}</dt>
         <dd>
           <button
             type="button"
@@ -137,14 +137,14 @@ export function AboutSection() {
             className="gap-1.5"
           >
             <HugeiconsIcon icon={GithubIcon} size={12} strokeWidth={1.75} />
-            View on GitHub
+            {tt("View on GitHub")}
           </Button>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => void openUrl(`${REPO_URL}/issues/new`)}
           >
-            Report an issue
+            {tt("Report an issue")}
           </Button>
         </div>
         {status.kind === "error" && (

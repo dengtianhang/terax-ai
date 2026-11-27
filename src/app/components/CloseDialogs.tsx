@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import type { CloseManyPending } from "@/app/hooks/tabCloseGuards";
 import {
   type AppCloseBlocker,
@@ -39,18 +40,20 @@ type Props = {
   onConfirmAppClose: () => void;
 };
 
-function appCloseMessage(blocker: AppCloseBlocker): string {
+type TranslateText = ReturnType<typeof useI18n>["tt"];
+
+function appCloseMessage(blocker: AppCloseBlocker, tt: TranslateText): string {
   const dirty =
     blocker.dirtyEditors === 1
-      ? "1 file has unsaved changes"
-      : `${blocker.dirtyEditors} files have unsaved changes`;
+      ? tt("1 file has unsaved changes")
+      : tt("{count} files have unsaved changes", { count: blocker.dirtyEditors });
   if (blocker.dirtyEditors > 0 && blocker.busyTerminal) {
-    return `A process is still running and ${dirty}. Quitting will terminate it and discard the changes.`;
+    return tt("A process is still running and {dirty}. Quitting will terminate it and discard the changes.", { dirty });
   }
   if (blocker.dirtyEditors > 0) {
-    return `${dirty.charAt(0).toUpperCase()}${dirty.slice(1)}. Quitting will discard them.`;
+    return tt("{dirty}. Quitting will discard them.", { dirty });
   }
-  return "A process is still running in a terminal. Quitting will terminate it.";
+  return tt("A process is still running in a terminal. Quitting will terminate it.");
 }
 
 function OptOutRow({
@@ -60,6 +63,7 @@ function OptOutRow({
   checked: boolean;
   onCheckedChange: (value: boolean) => void;
 }) {
+  const { tt } = useI18n();
   const id = useId();
   return (
     <div className="-mt-3 flex items-center justify-center gap-2 sm:justify-start">
@@ -72,7 +76,7 @@ function OptOutRow({
         htmlFor={id}
         className="font-normal text-[12px] text-muted-foreground"
       >
-        Don't ask again about running processes
+        {tt("Don't ask again about running processes")}
       </Label>
     </div>
   );
@@ -86,7 +90,11 @@ async function persistOptOut(): Promise<void> {
   }
 }
 
-function closeManyMessage(pending: CloseManyPending, tabs: Tab[]): string {
+function closeManyMessage(
+  pending: CloseManyPending,
+  tabs: Tab[],
+  tt: TranslateText,
+): string {
   const { kind, dirtyIds, busyLeafIds } = pending;
   const dirtyCount = dirtyIds.length;
   const busyCount = busyLeafIds.length;
@@ -95,25 +103,41 @@ function closeManyMessage(pending: CloseManyPending, tabs: Tab[]): string {
       (tab) => tab.kind === "editor" && dirtyIds.includes(tab.id),
     );
     return dirty?.title
-      ? `"${dirty.title}" has unsaved changes. Close it anyway?`
-      : "1 tab has unsaved changes. Close it anyway?";
+      ? tt('"{name}" has unsaved changes. Close it anyway?', { name: dirty.title })
+      : tt("1 tab has unsaved changes. Close it anyway?");
   }
   if (dirtyCount > 0 && busyCount > 0) {
-    const dirty = `${dirtyCount} tab${dirtyCount === 1 ? " has" : "s have"} unsaved changes`;
+    const dirty = tt(
+      dirtyCount === 1 ? "1 tab has unsaved changes" : "{count} tabs have unsaved changes",
+      { count: dirtyCount },
+    );
     const busy =
       busyCount === 1
-        ? "a process is running"
-        : `${busyCount} processes are running`;
-    return `${dirty} and ${busy}. Closing will discard the changes and terminate the ${busyCount === 1 ? "process" : "processes"}. Close anyway?`;
+        ? tt("a process is running")
+        : tt("{count} processes are running", { count: busyCount });
+    return tt("{dirty} and {busy}. Closing will discard the changes and terminate the {processes}. Close anyway?", {
+      dirty,
+      busy,
+      processes: busyCount === 1 ? "process" : "processes",
+    });
   }
   if (dirtyCount > 0) {
-    return `${dirtyCount} tabs have unsaved changes. Closing will discard them. Close anyway?`;
+    return tt("{count} tabs have unsaved changes. Closing will discard them. Close anyway?", {
+      count: dirtyCount,
+    });
   }
-  const process =
-    busyCount === 1 ? "A process is" : `${busyCount} processes are`;
-  return kind === "other"
-    ? `${process} running in ${busyCount === 1 ? "another tab" : "other tabs"}. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`
-    : `${process} running in ${busyCount === 1 ? "a tab" : "tabs"} to the ${kind}. Closing will terminate ${busyCount === 1 ? "it" : "them"}. Close anyway?`;
+  const targets =
+    kind === "left"
+      ? tt("tabs to the left")
+      : kind === "right"
+        ? tt("tabs to the right")
+        : tt("other tabs");
+  return tt(
+    busyCount === 1
+      ? "A process is running in {tabs}. Closing will terminate it. Close anyway?"
+      : "{count} processes are running in {tabs}. Closing will terminate them. Close anyway?",
+    { count: busyCount, tabs: targets },
+  );
 }
 
 /** Confirmation dialogs for closing dirty editors and terminals with live processes. */
@@ -136,6 +160,7 @@ export function CloseDialogs({
   onCancelAppClose,
   onConfirmAppClose,
 }: Props) {
+  const { t, tt } = useI18n();
   const [optOutTerminalClose, setOptOutTerminalClose] = useState(false);
   const [optOutAppClose, setOptOutAppClose] = useState(false);
   const appCloseCanOptOut =
@@ -164,6 +189,8 @@ export function CloseDialogs({
     setOptOutAppClose(false);
     onCancelAppClose();
   };
+  const closingTabName = tabs.find((tab) => tab.id === pendingCloseTab)?.title;
+  const openingDirectory = pendingCloseMany?.kind === "directory";
 
   return (
     <>
@@ -173,21 +200,19 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Unsaved Changes</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Unsaved Changes")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {tabs.find((t) => t.id === pendingCloseTab)?.title
-                ? `"${
-                    tabs.find((t) => t.id === pendingCloseTab)?.title
-                  }" has unsaved changes. Close anyway?`
-                : "This file has unsaved changes. Close anyway?"}
+              {closingTabName
+                ? tt('"{name}" has unsaved changes. Close anyway?', { name: closingTabName })
+                : tt("This file has unsaved changes. Close anyway?")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelClose}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmClose}>
-              Close Anyway
+              {tt("Close Anyway")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -199,9 +224,9 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Close Terminal?</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Close Terminal?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              A process is running. Closing this tab will terminate it.
+              {tt("A process is running. Closing this tab will terminate it.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <OptOutRow
@@ -210,10 +235,10 @@ export function CloseDialogs({
           />
           <AlertDialogFooter>
             <AlertDialogCancel onClick={cancelTerminalClose}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction onClick={confirmTerminalClose}>
-              Close Anyway
+              {tt("Close Anyway")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -225,7 +250,7 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Unsaved Changes</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Unsaved Changes")}</AlertDialogTitle>
             <AlertDialogDescription>
               {pendingDeleteTabs?.length === 1
                 ? (() => {
@@ -233,18 +258,18 @@ export function CloseDialogs({
                       (t) => t.id === pendingDeleteTabs[0],
                     )?.title;
                     return title
-                      ? `"${title}" has unsaved changes. The file has been deleted. Close anyway?`
-                      : "This file has unsaved changes. The file has been deleted. Close anyway?";
+                      ? tt('"{name}" has unsaved changes. The file has been deleted. Close anyway?', { name: title })
+                      : tt("This file has unsaved changes. The file has been deleted. Close anyway?");
                   })()
-                : `${pendingDeleteTabs?.length ?? 0} files have unsaved changes. They have been deleted. Close all anyway?`}
+                : tt("{count} files have unsaved changes. They have been deleted. Close all anyway?", { count: pendingDeleteTabs?.length ?? 0 })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelDeleteClose}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction onClick={onConfirmDeleteClose}>
-              Close Anyway
+              {tt("Close Anyway")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -257,19 +282,23 @@ export function CloseDialogs({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pendingCloseMany?.kind === "left"
-                ? "Close Tabs to the Left"
-                : pendingCloseMany?.kind === "right"
-                  ? "Close Tabs to the Right"
-                  : "Close Other Tabs"}
+              {openingDirectory
+                ? t("workspace.openDirectoryConfirmTitle")
+                : pendingCloseMany?.kind === "left"
+                  ? tt("Close Tabs to the Left")
+                  : pendingCloseMany?.kind === "right"
+                    ? tt("Close Tabs to the Right")
+                    : tt("Close Other Tabs")}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingCloseMany ? closeManyMessage(pendingCloseMany, tabs) : ""}
+              {openingDirectory
+                ? t("workspace.openDirectoryConfirmDescription")
+                : pendingCloseMany ? closeManyMessage(pendingCloseMany, tabs, tt) : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={onCancelCloseMany}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction
               disabled={closeManyConfirming}
@@ -278,7 +307,11 @@ export function CloseDialogs({
                 onConfirmCloseMany();
               }}
             >
-              {closeManyConfirming ? "Checking..." : "Close Anyway"}
+              {closeManyConfirming
+                ? tt("Checking...")
+                : openingDirectory
+                  ? t("workspace.openDirectoryHere")
+                  : tt("Close Anyway")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -290,9 +323,9 @@ export function CloseDialogs({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Quit Terax?</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Quit Terax?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingAppClose ? appCloseMessage(pendingAppClose) : ""}
+              {pendingAppClose ? appCloseMessage(pendingAppClose, tt) : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {appCloseCanOptOut ? (
@@ -303,10 +336,10 @@ export function CloseDialogs({
           ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel onClick={cancelAppClose}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction onClick={() => void confirmAppClose()}>
-              Quit Anyway
+              {tt("Quit Anyway")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

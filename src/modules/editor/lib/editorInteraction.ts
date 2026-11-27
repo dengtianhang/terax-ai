@@ -1,5 +1,24 @@
 import type { EditorPaneHandle } from "@/modules/editor/EditorPane";
+import { filePathKey } from "@/modules/lsp/lib/uri";
 import type { EditorTab, Tab } from "@/modules/tabs";
+
+export function resolveOpenEditorPath(
+  tabs: readonly Tab[],
+  path: string,
+  spaceId: string,
+): string {
+  const key = filePathKey(path);
+  for (const tab of tabs) {
+    if (
+      tab.kind === "editor" &&
+      tab.spaceId === spaceId &&
+      filePathKey(tab.path) === key
+    ) {
+      return tab.path;
+    }
+  }
+  return path;
+}
 
 export function isEditableEditorTab(tab: Tab | undefined): tab is EditorTab {
   return tab?.kind === "editor" && tab.markdownView !== "rendered";

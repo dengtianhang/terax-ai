@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { toast } from "sonner";
 import { flushPersist } from "@/modules/ai/store/chatStore";
 import {
@@ -65,7 +66,7 @@ export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
       await getCurrentWindow().close();
     } catch (error) {
       forceClose.current = false;
-      toast.error("Could not close the window", {
+      toast.error(getCurrentText("Could not close the window"), {
         description: String(error),
       });
     }
@@ -80,14 +81,16 @@ export function useAppCloseGuard(tabsRef: RefObject<Tab[]>) {
       });
       if (closeAfterFlush(flush, warned.current) === "warn") {
         warned.current = true;
-        toast.error("Could not save chat history", {
+        toast.error(getCurrentText("Could not save chat history"), {
           id: "close-save-failed",
           duration: Number.POSITIVE_INFINITY,
-          description: flush.timedOut
-            ? "Saving is taking too long. The latest messages may be lost."
-            : "The latest messages may be lost.",
+          description: getCurrentText(
+            flush.timedOut
+              ? "Saving is taking too long. The latest messages may be lost."
+              : "The latest messages may be lost.",
+          ),
           action: {
-            label: "Close anyway",
+            label: getCurrentText("Close anyway"),
             onClick: () => void closeWindow(),
           },
         });

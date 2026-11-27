@@ -95,6 +95,7 @@ export function EditorStack({
   return (
     <div className="relative h-full w-full">
       {editors.map((tab) => {
+        const space = spaces.find((space) => space.id === tab.spaceId);
         const visible = tab.id === activeId;
         const markdown = isMarkdownPath(tab.path);
         const rendered = markdown && tab.markdownView === "rendered";
@@ -142,8 +143,9 @@ export function EditorStack({
                 />
               )}
               <MarkdownSplitEditor
-                key={JSON.stringify([tab.id, tab.spaceId, tab.path, workspaceScopeKey(spaces.find((space) => space.id === tab.spaceId)?.env ?? LOCAL_WORKSPACE)])}
+                key={JSON.stringify([tab.id, tab.spaceId, tab.path, workspaceScopeKey(space?.env ?? LOCAL_WORKSPACE)])}
                 path={tab.path}
+                projectRoot={space?.env.kind === "local" ? space.root : null}
                 overrideLanguage={tab.overrideLanguage}
                 split={splitActive}
                 rendered={rendered}

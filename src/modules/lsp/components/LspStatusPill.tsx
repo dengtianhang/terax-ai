@@ -16,10 +16,11 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useState } from "react";
 import { redetectBinary } from "../lib/detect";
-import type { LspPreset } from "../lib/presets";
+import { JDTLS_PRESET_ID, type LspPreset } from "../lib/presets";
 import { restartPresetSessions } from "../lib/sessionManager";
 import { useLspHint } from "../lib/useLspHint";
 import { useI18n } from "@/lib/i18n";
+import { LspInstallDialog } from "./LspInstallDialog";
 
 type Props = {
   filePath: string | null;
@@ -31,6 +32,10 @@ const PILL_CLASS =
 export function LspStatusPill({ filePath }: Props) {
   const { tt } = useI18n();
   const hint = useLspHint(filePath);
+  const [installTarget, setInstallTarget] = useState<LspPreset | null>(null);
+  if (installTarget) {
+    return <LspInstallDialog server={installTarget} onClose={() => setInstallTarget(null)} />;
+  }
   if (!hint) return null;
 
   if (hint.kind === "enable") {
@@ -40,7 +45,7 @@ export function LspStatusPill({ filePath }: Props) {
           type="button"
           className="flex items-center gap-1"
           onClick={() => void setLspActivation(hint.preset.id, "enabled")}
-          title={`Start ${hint.preset.command} for this workspace`}
+          title={tt("Start {command} for this workspace", { command: hint.preset.command })}
         >
           <HugeiconsIcon icon={SourceCodeIcon} size={11} strokeWidth={2} />
           <span>{tt("Enable LSP")} {hint.preset.name}</span>
@@ -51,6 +56,21 @@ export function LspStatusPill({ filePath }: Props) {
   }
 
   if (hint.kind === "install") {
+    if (hint.preset.install?.managed) {
+      return (
+        <span className={PILL_CLASS}>
+          <button
+            type="button"
+            className="flex items-center gap-1"
+            onClick={() => setInstallTarget(hint.preset)}
+          >
+            <HugeiconsIcon icon={SourceCodeIcon} size={11} strokeWidth={2} />
+            <span>{tt("Install LSP")} {hint.preset.name}</span>
+          </button>
+          <DismissButton preset={hint.preset} />
+        </span>
+      );
+    }
     return (
       <InstallPill key={`install-${hint.preset.id}`} preset={hint.preset} />
     );
@@ -95,7 +115,7 @@ function ErrorPill({ preset, reason }: { preset: LspPreset; reason: string }) {
         className="w-72 p-3 text-xs [&_button]:cursor-pointer"
       >
         <div className="mb-1 font-medium text-foreground">
-          {preset.name} language server stopped
+          {tt("{name} language server stopped", { name: preset.name })}
         </div>
         <p className="mb-2 text-muted-foreground">{reason}</p>
         <div className="flex items-center gap-1.5">
@@ -139,10 +159,11 @@ function InstallPill({ preset }: { preset: LspPreset }) {
   const [copied, setCopied] = useState(false);
   const [checking, setChecking] = useState(false);
   const install = preset.install;
+  const command = install?.command;
 
   const copy = () => {
-    if (!install) return;
-    void navigator.clipboard.writeText(install.command).then(() => {
+    if (!command) return;
+    void navigator.clipboard.writeText(command).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
@@ -170,17 +191,15 @@ function InstallPill({ preset }: { preset: LspPreset }) {
         className="w-80 p-3 text-xs [&_button]:cursor-pointer"
       >
         <div className="mb-2 font-medium text-foreground">
-          {preset.name} language server
+          {tt("{name} language server", { name: preset.name })}
         </div>
         <p className="mb-2 text-muted-foreground">
-          Terax found no{" "}
-          <code className="text-foreground">{preset.command}</code> on your
-          PATH. Install it, then check again:
+          {tt("Terax could not find {command} on your PATH. Install it, then check again to enable this language server.", { command: preset.command })}
         </p>
-        {install ? (
+        {command ? (
           <div className="mb-2 flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-[11px]">
             <span className="min-w-0 flex-1 truncate select-text">
-              {install.command}
+              {command}
             </span>
             <button
               type="button"
@@ -229,7 +248,8 @@ function ActivePill({
   preset: LspPreset;
   starting: boolean;
 }) {
-  const { tt } = useI18n();
+  const { t, tt } = useI18n();
+  const indexingJava = starting && preset.id === JDTLS_PRESET_ID;
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -237,7 +257,9 @@ function ActivePill({
           type="button"
           className={PILL_CLASS}
           title={
-            starting ? tt("Language server starting") : tt("Language server active")
+            indexingJava
+              ? t("lsp.javaIndexing")
+              : tt(starting ? "Language server starting" : "Language server active")
           }
         >
           {starting ? (
@@ -259,11 +281,17 @@ function ActivePill({
         className="w-64 p-3 text-xs [&_button]:cursor-pointer"
       >
         <div className="mb-1 font-medium text-foreground">
-          {preset.name} language server
+          {tt("{name} language server", { name: preset.name })}
         </div>
         <p className="mb-2 text-muted-foreground">
-          <code className="text-foreground">{preset.command}</code>{" "}
-          {starting ? "is starting" : "is running"} for this workspace.
+          {indexingJava
+            ? t("lsp.javaIndexing")
+            : tt(
+                starting
+                  ? "{command} is starting for this workspace."
+                  : "{command} is running for this workspace.",
+                { command: preset.command },
+              )}
         </p>
         <div className="flex items-center gap-1.5">
           <button
@@ -279,7 +307,7 @@ function ActivePill({
             className="rounded-md border border-border px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => void setLspActivation(preset.id, "dismissed")}
           >
-            Disable
+            {tt("Disable")}
           </button>
         </div>
       </PopoverContent>

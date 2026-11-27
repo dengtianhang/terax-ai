@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { TerminalSearchController } from "@/modules/terminal/search/TerminalSearchController";
 import { useTheme } from "@/modules/theme";
@@ -66,6 +67,7 @@ const GhosttyTerminalPane = memo(
     },
     ref,
   ) {
+    const { tt } = useI18n();
     const screenReader = usePreferencesStore(
       (state) => state.terminalScreenReader,
     );
@@ -180,16 +182,15 @@ const GhosttyTerminalPane = memo(
           >
             <strong>
               {session.error.kind === "renderer"
-                ? "Unable to display terminal"
-                : "Unable to start terminal"}
+                ? tt("Unable to display terminal")
+                : tt("Unable to start terminal")}
             </strong>
             <p className="max-w-md break-words text-muted-foreground">
               {session.error.message}
             </p>
             {session.error.kind === "renderer" && (
               <p className="text-muted-foreground">
-                Your terminal session is preserved. Retry to restore its
-                display.
+                {tt("Your terminal session is preserved. Retry to restore its display.")}
               </p>
             )}
             <button
@@ -197,7 +198,7 @@ const GhosttyTerminalPane = memo(
               className="rounded-md border px-3 py-1.5 hover:bg-accent focus-visible:outline-2"
               onClick={session.retry}
             >
-              {session.error.kind === "renderer" ? "Retry display" : "Retry"}
+              {session.error.kind === "renderer" ? tt("Retry display") : tt("Retry")}
             </button>
           </div>
         )}

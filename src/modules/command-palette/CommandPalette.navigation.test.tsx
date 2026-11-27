@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "./CommandPalette";
 import type { SearchHit, SearchScope } from "@/modules/search";
 const boundary = vi.hoisted(() => ({ error: vi.fn(), state: {} as Record<string, unknown> }));
-vi.mock("@/modules/settings/preferences", () => ({ usePreferencesStore: (select: (s: unknown) => unknown) => select({ shortcuts: {} }) }));
+vi.mock("@/modules/settings/preferences", () => {
+  const state = { locale: "zh-CN", shortcuts: {} };
+  return {
+    usePreferencesStore: Object.assign(
+      (select: (value: typeof state) => unknown) => select(state),
+      { getState: () => state },
+    ),
+  };
+});
 vi.mock("@/modules/theme", () => ({ listBuiltinThemes: () => [], useTheme: () => ({ themeId: "default", customThemes: [], previewThemeId: vi.fn() }) }));
 vi.mock("./hooks/useContentSearch", () => ({ CONTENT_SEARCH_MIN_QUERY: 2, useContentSearch: () => boundary.state }));
 vi.mock("./hooks/useCommandHistory", () => ({ useCommandHistory: () => ({ results: [], loading: false }) }));
@@ -38,7 +46,7 @@ describe("production palette search opening", () => {
     await act(async () => { timers.splice(0).forEach((callback) => { callback(); }); });
     expect(received[0].slice(0, 2)).toEqual([scope, hit]);
     expect((received[0][2] as () => boolean)()).toBe(true);
-    expect(boundary.error).toHaveBeenCalledWith("Search result is unavailable. Refresh search and try again.");
+    expect(boundary.error).toHaveBeenCalledWith("无法打开搜索结果。请刷新搜索后重试。");
     const isCurrent = received[0][2] as () => boolean;
     boundary.state = { ...boundary.state, requestId: 2 };
     act(() => { host.render(undefined); });

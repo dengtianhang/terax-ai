@@ -70,6 +70,12 @@ export function AgentsSection() {
 
   const [editingAgent, setEditingAgent] = useState<Agent | null>(null);
   const [editingSnippet, setEditingSnippet] = useState<Snippet | null>(null);
+  const [snippetHelpBefore, snippetHelpAfter] = tt(
+    "Reusable instructions you can drop into any prompt with {handle}.",
+  ).split("{handle}");
+  const [emptySnippetsBefore, emptySnippetsAfter] = tt(
+    "No snippets yet. Create one and insert it with {handle} in the AI input.",
+  ).split("{handle}");
 
   return (
     <div className="flex flex-col gap-7">
@@ -90,7 +96,7 @@ export function AgentsSection() {
             onClick={() =>
               setEditingAgent({
                 id: newAgentId(),
-                name: "New agent",
+                name: tt("New agent"),
                 description: "",
                 instructions: "",
                 icon: "spark",
@@ -121,11 +127,11 @@ export function AgentsSection() {
           <div className="flex flex-col">
             <Label>{tt("Snippets")}</Label>
             <span className="text-[10.5px] text-muted-foreground">
-              Reusable instructions you can drop into any prompt with{" "}
+              {snippetHelpBefore}
               <code className="rounded bg-muted/50 px-1 font-mono">
                 #handle
               </code>
-              .
+              {snippetHelpAfter}
             </span>
           </div>
           <Button
@@ -143,14 +149,15 @@ export function AgentsSection() {
             }
           >
             <HugeiconsIcon icon={Add01Icon} size={12} strokeWidth={1.75} />
-            New snippet
+            {tt("New snippet")}
           </Button>
         </div>
 
         {snippets.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border/60 bg-card/30 px-4 py-6 text-center text-[11px] text-muted-foreground">
-            No snippets yet. Create one and insert it with{" "}
-            <code className="font-mono">#handle</code> in the AI input.
+            {emptySnippetsBefore}
+            <code className="font-mono">#handle</code>
+            {emptySnippetsAfter}
           </div>
         ) : (
           <ul className="flex flex-col gap-1.5">
@@ -256,15 +263,15 @@ function AgentCard({
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-center gap-1.5 text-[12.5px] font-medium">
-            {agent.name}
+            {agent.builtIn ? tt(agent.name) : agent.name}
             {agent.builtIn ? (
               <span className="rounded bg-muted/50 px-1 py-0.5 text-[9px] tracking-wide text-muted-foreground uppercase">
-                Built-in
+                {tt("Built-in")}
               </span>
             ) : null}
           </span>
           <span className="line-clamp-2 text-[10.5px] leading-relaxed text-muted-foreground">
-            {agent.description}
+            {agent.builtIn ? tt(agent.description) : agent.description}
           </span>
         </div>
       </div>
@@ -282,10 +289,10 @@ function AgentCard({
                 size={10}
                 strokeWidth={2}
               />
-              Active
+              {tt("Active")}
             </>
           ) : (
-            "Use agent"
+            tt("Use agent")
           )}
         </Button>
         <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
@@ -342,7 +349,7 @@ function AgentEditorDialog({
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-[14px]">
-            {isNew ? "New agent" : "Edit agent"}
+            {isNew ? tt("New agent") : tt("Edit agent")}
           </DialogTitle>
         </DialogHeader>
         <div className="-mx-2 max-h-[calc(100vh-14rem)] overflow-y-auto px-2 flex flex-col gap-3">
@@ -406,14 +413,14 @@ function AgentEditorDialog({
         </div>
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>
-            Cancel
+            {tt("Cancel")}
           </Button>
           <Button
             size="sm"
             disabled={!canSave}
             onClick={() => onSave({ ...draft, builtIn: false })}
           >
-            Save
+            {tt("Save")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -438,11 +445,11 @@ function SnippetEditorDialog({
   if (!draft) return null;
 
   const handleErr = !draft.handle
-    ? "Required."
+    ? tt("Required.")
     : !isValidHandle(draft.handle)
-      ? "Lowercase letters, digits, and dashes only."
+      ? tt("Lowercase letters, digits, and dashes only.")
       : existing.some((s) => s.id !== draft.id && s.handle === draft.handle)
-        ? "Already in use."
+        ? tt("Already in use.")
         : null;
   const canSave =
     !handleErr &&
@@ -455,8 +462,8 @@ function SnippetEditorDialog({
         <DialogHeader>
           <DialogTitle className="text-[14px]">
             {existing.some((s) => s.id === draft.id)
-              ? "Edit snippet"
-              : "New snippet"}
+              ? tt("Edit snippet")
+              : tt("New snippet")}
           </DialogTitle>
         </DialogHeader>
         <div className="-mx-2 max-h-[calc(100vh-14rem)] overflow-y-auto px-2 flex flex-col gap-3">
@@ -475,7 +482,7 @@ function SnippetEditorDialog({
                       handle: normalizeHandle(e.target.value),
                     })
                   }
-          placeholder={tt("review")}
+          placeholder="review"
                   className="h-8 pl-5 font-mono text-[11.5px]"
                 />
               </div>
@@ -518,10 +525,10 @@ function SnippetEditorDialog({
         </div>
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>
-            Cancel
+            {tt("Cancel")}
           </Button>
           <Button size="sm" disabled={!canSave} onClick={() => onSave(draft)}>
-            Save
+            {tt("Save")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -550,7 +557,7 @@ function CustomInstructionsBlock({ value }: { value: string }) {
         ) : null} */}
         {draft && (
           <Button size="xs" onClick={() => void setCustomInstructions(draft)}>
-            Save
+            {tt("Save")}
           </Button>
         )}
       </div>

@@ -96,7 +96,7 @@ export function FilePickerContent({
           </div>
           {truncated && (
             <div className="border-t border-border/60 px-2.5 py-1.5 text-[10px] text-muted-foreground">
-              Workspace is large - refine your query to narrow results.
+              {tt("Workspace is large - refine your query to narrow results.")}
             </div>
           )}
         </>

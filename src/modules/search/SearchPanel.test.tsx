@@ -1,14 +1,10 @@
-import {
-  createElement,
-  isValidElement,
-  type ReactElement,
-  type ReactNode,
-} from "react";
-import { flushSync } from "react-dom";
+import { usePreferencesStore } from "@/modules/settings/preferences";
 import { mountHook } from "@/test/nullHookHost";
-import { toast } from "sonner";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setImmediate } from "node:timers";
 import {
   SearchPanel,
@@ -17,8 +13,15 @@ import {
 } from "./SearchPanel";
 import type { SearchResponse, SearchStatus } from "./types";
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+
+const initialLocale = usePreferencesStore.getState().locale;
+beforeEach(() => {
+  usePreferencesStore.setState({ locale: "en-US" });
+});
+
 afterEach(async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
+  usePreferencesStore.setState({ locale: initialLocale });
   vi.unstubAllGlobals();
 });
 
@@ -74,10 +77,28 @@ function props(
     onOpenHit: vi.fn().mockResolvedValue("unavailable"),
   };
 }
-const html = (p: SearchPanelProps) =>
-  renderToStaticMarkup(createElement(SearchPanel, p));
+function html(p: SearchPanelProps) {
+  const host = mountHook(SearchPanel);
+  try {
+    return renderToStaticMarkup(host.render(p));
+  } finally {
+    host.unmount();
+  }
+}
 
 describe("SearchPanel", () => {
+  it("中文设置下显示中文标题、输入提示和搜索状态", () => {
+    usePreferencesStore.setState({ locale: "zh-CN" });
+    const out = html({ ...props(), query: "" });
+    expect(out).toMatch(/<h2[^>]*>搜索<\/h2>/);
+    expect(out).toContain('placeholder="搜索已保存的文件"');
+    expect(out).toContain("搜索此项目中已保存的文件。");
+    expect(out).toContain('translate="no">C:/secret-root</span>');
+    expect(html(props("error"))).toContain(
+      "搜索不可用（SCAN_FAILED）。请重试当前搜索。",
+    );
+  });
+
   it.each([
     ["no-project", "Choose a project"],
     ["idle", "Search saved files"],
@@ -92,13 +113,16 @@ describe("SearchPanel", () => {
     expect(html(p)).toContain('aria-live="polite"');
   });
   it("partial零行提示不完整且不声称确定没有匹配，候选数不叫成功文件数", () => {
-    const out = html(
-      props("empty", { ...response, incomplete: true, read_errors: 2 }),
-    );
+    const p = props("empty", { ...response, incomplete: true, read_errors: 2 });
+    const out = html(p);
     expect(out).toContain("incomplete");
     expect(out).toContain("2 read errors");
     expect(out).toContain("5 files attempted");
     expect(out).not.toContain("No matches");
+    usePreferencesStore.setState({ locale: "zh-CN" });
+    const localized = html(p);
+    expect(localized).toContain("搜索未完成。部分文件未能搜索，请重试。");
+    expect(localized).toContain("尝试扫描 5 个文件，读取失败 2 次。");
   });
   it("2000行达到cap提示但只有truncated才称额外省略", () => {
     const r = {
@@ -195,6 +219,8 @@ describe("SearchPanel", () => {
       expect(copyToClipboard).toHaveBeenCalledWith(
         expect.not.stringContaining("secret-query"),
       );
+      flushSync(() => usePreferencesStore.setState({ locale: "zh-CN" }));
+      expect(renderToStaticMarkup(h.value())).toContain('aria-label="搜索诊断"');
     } finally {
       h.unmount();
     }
@@ -254,6 +280,14 @@ describe("SearchPanel", () => {
         ),
       ).toBe(false);
       expect(h.find("Toggle a/index.ts")["aria-expanded"]).toBe(false);
+      flushSync(() => usePreferencesStore.setState({ locale: "zh-CN" }));
+      const localized = renderToStaticMarkup(h.value());
+      expect(localized).toContain("无法打开文件，搜索结果仍可查看。");
+      expect(localized).toContain("在 1 个文件中找到 1 行匹配。");
+      const toggle = h.find("展开或折叠 a/index.ts");
+      expect(toggle["aria-expanded"]).toBe(false);
+      flushSync(() => (toggle.onClick as () => void)());
+      expect(h.find("打开 a/index.ts 第 7 行")).toBeDefined();
       flushSync(() => h.render({ ...p, query: "other" }));
       flushSync(() => h.render(p));
       expect(isCurrent()).toBe(false);

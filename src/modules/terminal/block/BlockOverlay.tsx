@@ -219,6 +219,7 @@ function Meta({ block }: { block: PositionedBlock }) {
 }
 
 function StickyHeader({ block, all, onSearch }: ChromeProps) {
+  const { tt } = useI18n();
   return (
     <div className="bt-sticky">
       <HugeiconsIcon
@@ -227,7 +228,7 @@ function StickyHeader({ block, all, onSearch }: ChromeProps) {
         size={12}
         strokeWidth={1.75}
       />
-      <span className="bt-sticky-cmd">{block.command || "command"}</span>
+      <span className="bt-sticky-cmd">{block.command || tt("command")}</span>
       <Toolbar block={block} all={all} onSearch={onSearch} />
     </div>
   );
@@ -241,7 +242,7 @@ function Toolbar({ block, all, onSearch }: ChromeProps) {
   const failed = !block.running && !block.ok && block.exitCode !== null;
   return (
     <div className="bt-tools">
-      {failed && <span className="bt-exit">exit {block.exitCode}</span>}
+      {failed && <span className="bt-exit">{tt("exit")} {block.exitCode}</span>}
       {duration && <span className="bt-dur">{duration}</span>}
       {!block.running && block.canRerun && (
         <button
@@ -371,6 +372,7 @@ function SearchBar({
   revealMatch: (m: BlockMatch) => void;
   onClose: () => void;
 }) {
+  const { tt } = useI18n();
   const [matches, setMatches] = useState<BlockMatch[]>([]);
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -400,7 +402,7 @@ function SearchBar({
       () => {
         if (controller.signal.aborted) return;
         setPending(false);
-        toast.error("Could not search this block");
+        toast.error(tt("Could not search this block"));
       },
     );
   };
@@ -417,7 +419,7 @@ function SearchBar({
       <input
         ref={inputRef}
         className="bt-search-input"
-        placeholder="Find in block"
+        placeholder={tt("Find in block")}
         onChange={(e) => run(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
@@ -431,18 +433,18 @@ function SearchBar({
       />
       <span className="bt-search-count">
         {pending
-          ? "Searching"
+          ? tt("Searching")
           : matches.length
             ? `${idx + 1}/${matches.length}`
             : "0"}
       </span>
       <SearchBtn
-        title="Previous"
+        title={tt("Previous")}
         icon={ArrowUp01Icon}
         onClick={() => nav(-1)}
       />
-      <SearchBtn title="Next" icon={ArrowDown01Icon} onClick={() => nav(1)} />
-      <SearchBtn title="Close" icon={Cancel01Icon} onClick={onClose} />
+      <SearchBtn title={tt("Next")} icon={ArrowDown01Icon} onClick={() => nav(1)} />
+      <SearchBtn title={tt("Close")} icon={Cancel01Icon} onClick={onClose} />
     </div>
   );
 }

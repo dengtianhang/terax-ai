@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import type { WorkspaceEnv } from "@/modules/workspace";
@@ -44,7 +45,7 @@ export function reportCopyFailures(result: CopyResult): void {
   if (result.failed.length === 0) return;
   const first = result.failed[0];
   const count = result.failed.length;
-  toast.error(`Could not copy ${count} ${count === 1 ? "item" : "items"}`, {
+  toast.error(getCurrentText(count === 1 ? "Could not copy 1 item" : "Could not copy {count} items", { count }), {
     description: `${first.source}: ${first.message}`,
   });
 }
@@ -58,7 +59,7 @@ export async function pasteClipboardFiles(
     const sources = await invoke<string[]>("fs_clipboard_paths");
     if (!isCurrent()) return [];
     if (sources.length === 0) {
-      toast.message("No files on the clipboard");
+      toast.message(getCurrentText("No files on the clipboard"));
       return [];
     }
     copyStarted = true;
@@ -74,7 +75,7 @@ export async function pasteClipboardFiles(
     const refreshed = await refresh(destDir);
     return refreshed && isCurrent() ? result.created : [];
   } catch (err) {
-    toast.error(`Paste failed: ${String(err)}`);
+    toast.error(getCurrentText("Paste failed: {error}", { error: String(err) }));
     if (copyStarted && isCurrent()) await refresh(destDir);
     return [];
   }

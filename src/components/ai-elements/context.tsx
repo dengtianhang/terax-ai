@@ -230,6 +230,7 @@ export const ContextInputUsage = ({
   children,
   ...props
 }: ContextInputUsageProps) => {
+  const { tt } = useI18n();
   const { usage } = useContextValue();
   const inputTokens = usage?.inputTokens ?? 0;
 
@@ -241,7 +242,7 @@ export const ContextInputUsage = ({
     return null;
   }
 
-  return <UsageRow label="Input" tokens={inputTokens} {...props} />;
+  return <UsageRow label={tt("Input")} tokens={inputTokens} {...props} />;
 };
 
 export type ContextOutputUsageProps = ComponentProps<"div">;
@@ -250,6 +251,7 @@ export const ContextOutputUsage = ({
   children,
   ...props
 }: ContextOutputUsageProps) => {
+  const { tt } = useI18n();
   const { usage } = useContextValue();
   const outputTokens = usage?.outputTokens ?? 0;
 
@@ -261,7 +263,7 @@ export const ContextOutputUsage = ({
     return null;
   }
 
-  return <UsageRow label="Output" tokens={outputTokens} {...props} />;
+  return <UsageRow label={tt("Output")} tokens={outputTokens} {...props} />;
 };
 
 export type ContextReasoningUsageProps = ComponentProps<"div">;
@@ -270,6 +272,7 @@ export const ContextReasoningUsage = ({
   children,
   ...props
 }: ContextReasoningUsageProps) => {
+  const { tt } = useI18n();
   const { usage } = useContextValue();
   const reasoningTokens = usage?.reasoningTokens ?? 0;
 
@@ -281,7 +284,7 @@ export const ContextReasoningUsage = ({
     return null;
   }
 
-  return <UsageRow label="Reasoning" tokens={reasoningTokens} {...props} />;
+  return <UsageRow label={tt("Reasoning")} tokens={reasoningTokens} {...props} />;
 };
 
 export type ContextCacheUsageProps = ComponentProps<"div">;
@@ -290,6 +293,7 @@ export const ContextCacheUsage = ({
   children,
   ...props
 }: ContextCacheUsageProps) => {
+  const { tt } = useI18n();
   const { usage } = useContextValue();
   const cacheTokens = usage?.cachedInputTokens ?? 0;
 
@@ -301,5 +305,5 @@ export const ContextCacheUsage = ({
     return null;
   }
 
-  return <UsageRow label="Cache" tokens={cacheTokens} {...props} />;
+  return <UsageRow label={tt("Cache")} tokens={cacheTokens} {...props} />;
 };

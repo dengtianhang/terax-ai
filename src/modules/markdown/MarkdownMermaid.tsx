@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import {
   Copy01Icon,
   Download01Icon,
@@ -34,6 +35,7 @@ function ActionButton({
 }
 
 export function MarkdownMermaid({ code }: { code: string }) {
+  const { tt } = useI18n();
   const [result, setResult] = useState<{
     code: string;
     svg?: VerifiedMermaidSvg;
@@ -129,7 +131,7 @@ export function MarkdownMermaid({ code }: { code: string }) {
   if (error) {
     return (
       <pre className="my-3 overflow-auto rounded border border-destructive/40 p-3 text-xs text-destructive">
-        Mermaid render failed: {error}
+        {tt("Mermaid render failed:")} {error}
       </pre>
     );
   }
@@ -147,10 +149,10 @@ export function MarkdownMermaid({ code }: { code: string }) {
       <div className="flex h-11 items-center justify-between border-b border-border px-3">
         <span className="font-mono text-xs text-muted-foreground">mermaid</span>
         <div className="flex items-center gap-1">
-          <ActionButton label="Download SVG" onClick={downloadSvg} icon={Download01Icon} />
-          <ActionButton label="Copy SVG" onClick={copySvg} icon={Copy01Icon} />
+          <ActionButton label={tt("Download SVG")} onClick={downloadSvg} icon={Download01Icon} />
+          <ActionButton label={tt("Copy SVG")} onClick={copySvg} icon={Copy01Icon} />
           <ActionButton
-            label="Fullscreen"
+            label={tt("Fullscreen")}
             onClick={() => void containerRef.current?.requestFullscreen()}
             icon={FullScreenIcon}
           />
@@ -165,16 +167,16 @@ export function MarkdownMermaid({ code }: { code: string }) {
       >
         <div className="absolute left-4 top-4 z-10 flex flex-col rounded-xl border border-border bg-background/90 p-1 shadow-sm">
           <ActionButton
-            label="Zoom in"
+            label={tt("Zoom in")}
             onClick={() => setZoom((value) => Math.min(3, value + 0.2))}
             icon={ZoomInAreaIcon}
           />
           <ActionButton
-            label="Zoom out"
+            label={tt("Zoom out")}
             onClick={() => setZoom((value) => Math.max(0.4, value - 0.2))}
             icon={ZoomOutAreaIcon}
           />
-          <ActionButton label="Reset zoom" onClick={resetZoom} icon={Refresh01Icon} />
+          <ActionButton label={tt("Reset zoom")} onClick={resetZoom} icon={Refresh01Icon} />
         </div>
         <div
           ref={diagramRef}

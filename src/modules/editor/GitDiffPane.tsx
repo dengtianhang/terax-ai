@@ -191,7 +191,7 @@ export function GitDiffPane({
   canRestore,
   onRestore,
 }: Props) {
-  const { t } = useI18n();
+  const { tt, t } = useI18n();
   const workspace = useWorkspaceEnvStore((state) => state.env);
   const cmRef = useRef<ReactCodeMirrorRef>(null);
   const mergeRef = useRef<MergeView | null>(null);
@@ -434,11 +434,11 @@ export function GitDiffPane({
           </Badge>
           {isBinary ? (
             <Badge variant="secondary" className="text-[10px]">
-              Binary / patch fallback
+              {tt("Binary / patch fallback")}
             </Badge>
           ) : isTooLarge ? (
             <Badge variant="secondary" className="text-[10px]">
-              Large file / patch view
+              {tt("Large file / patch view")}
             </Badge>
           ) : null}
           <span
@@ -548,7 +548,7 @@ export function GitDiffPane({
         {state.kind === "loading" || state.kind === "idle" ? (
           <div className="flex h-full items-center justify-center gap-2 text-[11px] text-muted-foreground">
             <Spinner className="size-3" />
-            Loading diff…
+            {tt("Loading diff…")}
           </div>
         ) : state.kind === "error" ? (
           <div className="flex h-full items-center justify-center px-6 text-center text-[11.5px] text-destructive">
@@ -557,7 +557,7 @@ export function GitDiffPane({
         ) : useFallback ? (
           <ScrollArea className="h-full">
             <pre className="min-h-full whitespace-pre-wrap wrap-break-word p-4 font-mono text-[12px] leading-relaxed text-muted-foreground">
-              {fallbackPatch || "Diff preview is not available for this file."}
+              {fallbackPatch || tt("Diff preview is not available for this file.")}
             </pre>
           </ScrollArea>
         ) : diffMode === "split" ? (

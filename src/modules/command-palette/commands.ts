@@ -129,7 +129,8 @@ export function createCommandItems(
     },
     ...ctx.spaces.map((sp) => ({
       id: `spaces.switch.${sp.id}`,
-      title: `Switch to ${sp.name}`,
+      title: "Switch to {name}",
+      titleValues: { name: sp.name },
       group: "Spaces" as const,
       keywords: ["space", "switch", "session", sp.name],
       icon: DashboardSquare01Icon,

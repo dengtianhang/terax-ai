@@ -1,3 +1,4 @@
+import { resolveOpenEditorPath } from "@/modules/editor/lib/editorInteraction";
 import { describe, expect, it } from "vitest";
 import {
   type EditorTab,
@@ -64,6 +65,23 @@ describe("planFileTabOpen", () => {
 
     expect(plan.tabId).toBe(4);
     expect(plan.tabs).toBe(tabs);
+  });
+
+  it("reuses the open destination of a Windows LSP jump and keeps its buffer", () => {
+    const target = { ...editor(4, "E:/repo/Worker.py", "one", false), dirty: true };
+    const tabs: Tab[] = [
+      editor(3, "E:/repo/Worker.py", "two", false),
+      target,
+      editor(5, "E:/repo/__main__.py", "one", false),
+    ];
+    const path = resolveOpenEditorPath(tabs, "e:\\repo\\Worker.py", "one");
+    const plan = planFileTabOpen(tabs, path, true, "one", () => 6);
+
+    expect(plan).toEqual({ tabs, tabId: 4 });
+    expect(plan.tabs[1]).toBe(target);
+    expect(resolveOpenEditorPath(tabs, "e:/repo/worker.py", "one")).toBe(
+      "e:/repo/worker.py",
+    );
   });
 
   it("promotes an existing preview only in the requested space", () => {

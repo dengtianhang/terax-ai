@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import * as React from "react"
 import { Slot } from "radix-ui"
 
@@ -6,9 +7,10 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowRight01Icon, MoreHorizontalCircle01Icon } from "@hugeicons/core-free-icons"
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
+  const { tt } = useI18n();
   return (
     <nav
-      aria-label="breadcrumb"
+      aria-label={tt("breadcrumb")}
       data-slot="breadcrumb"
       className={cn("min-w-0", className)}
       {...props}
@@ -94,6 +96,7 @@ function BreadcrumbEllipsis({
   className,
   ...props
 }: React.ComponentProps<"span">) {
+  const { tt } = useI18n();
   return (
     <span
       data-slot="breadcrumb-ellipsis"
@@ -106,7 +109,7 @@ function BreadcrumbEllipsis({
       {...props}
     >
       <HugeiconsIcon icon={MoreHorizontalCircle01Icon} strokeWidth={2} />
-      <span className="sr-only">More</span>
+      <span className="sr-only">{tt("More")}</span>
     </span>
   )
 }

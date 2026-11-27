@@ -74,20 +74,20 @@ describe("CloseDialogs left close confirmation", () => {
       ),
     );
     expect(nodes.find((node) => node.type === AlertDialogTitle)?.props.children).toBe(
-      "Close Tabs to the Left",
+      "关闭左侧标签页",
     );
     expect(nodes.find((node) => node.type === AlertDialogDescription)?.props.children).toContain(
-      hazard === "dirty" ? "unsaved changes" : "to the left",
+      hazard === "dirty" ? "未保存的更改" : "左侧标签页",
     );
     expect(nodes.find((node) => node.type === AlertDialogDescription)?.props.children).not.toContain(
-      "other tabs",
+      "其他标签页",
     );
     const cancel = nodes.find(
       (node) => node.type === AlertDialogCancel,
     );
     const confirm = nodes.find(
       (node) => node.type === AlertDialogAction &&
-        node.props.children === "Close Anyway",
+        node.props.children === "仍然关闭",
     );
     act(() => {
       invoke(cancel, "onClick");

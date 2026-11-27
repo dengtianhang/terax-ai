@@ -131,7 +131,7 @@ export function AiStatusBarControls() {
         <IconBtn
           title={
             !c.voice.hasKey
-              ? `Voice needs a ${STT_PROVIDER_LABELS[c.voice.sttProvider]} key`
+              ? tt("Voice needs a {provider} key", { provider: tt(STT_PROVIDER_LABELS[c.voice.sttProvider]) })
               : c.voice.recording
               ? tt("Stop & transcribe")
                 : c.voice.transcribing
@@ -173,7 +173,7 @@ export function AiStatusBarControls() {
         </Kbd>
       </Button>
       <IconBtn
-        title={`${miniOpen ? "Close" : "Open"} AI chat window (${fmtShortcut("⇧", MOD_KEY, "I")})`}
+        title={tt(miniOpen ? "Close AI chat window ({shortcut})" : "Open AI chat window ({shortcut})", { shortcut: fmtShortcut("⇧", MOD_KEY, "I") })}
         onClick={toggleMini}
       >
         <HugeiconsIcon icon={Message01Icon} size={13} strokeWidth={1.75} />
@@ -303,8 +303,8 @@ function ModelDropdown() {
           )}
           title={
             currentProviderHasKey
-              ? `Model: ${current.label}`
-              : `${current.label} — no key configured`
+              ? tt("Model: {name}", { name: current.label })
+              : tt("{name} — no key configured", { name: current.label })
           }
         >
           {current.label}
@@ -345,20 +345,20 @@ function ModelDropdown() {
         {/* Tabs */}
         <div className="flex items-center gap-0.5 border-b border-border/70 px-2 py-1.5">
           <TabButton
-            label="All"
+            label={tt("All")}
             icon={AiBookIcon}
             active={tab === "all"}
             onClick={() => setTab("all")}
           />
           <TabButton
-            label="Favorites"
+            label={tt("Favorites")}
             icon={FavouriteIcon}
             active={tab === "favorites"}
             onClick={() => setTab("favorites")}
             count={favoriteIds.length || undefined}
           />
           <TabButton
-            label="Recent"
+            label={tt("Recent")}
             icon={Clock01Icon}
             active={tab === "recent"}
             onClick={() => setTab("recent")}
@@ -383,7 +383,7 @@ function ModelDropdown() {
                   title={
                     hasKeyFor(p.id)
                       ? p.label
-                      : `${p.label} — not configured`
+                      : tt("{name} — not configured", { name: p.label })
                   }
                   active={activeProvider === p.id}
                   muted={!hasKeyFor(p.id)}
@@ -421,10 +421,10 @@ function ModelDropdown() {
             {filtered.length === 0 ? (
               <div className="flex items-center justify-center px-4 py-10 text-xs text-muted-foreground/70">
                 {tab === "favorites"
-                  ? "No favorites yet — star a model to pin it here."
+                  ? tt("No favorites yet — star a model to pin it here.")
                   : tab === "recent"
-                    ? "No recently-used models."
-                    : "No models match."}
+                    ? tt("No recently-used models.")
+                    : tt("No models match.")}
               </div>
             ) : (
               filtered.map((m) => (
@@ -539,6 +539,7 @@ function ProviderHeader({ providerId }: { providerId: ProviderId }) {
 }
 
 function ProviderConfigureCTA({ providerId }: { providerId: ProviderId }) {
+  const { tt } = useI18n();
   const p = PROVIDERS.find((x) => x.id === providerId);
   if (!p) return null;
   return (
@@ -549,10 +550,10 @@ function ProviderConfigureCTA({ providerId }: { providerId: ProviderId }) {
     >
       <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={1.75} />
       <span className="flex-1 truncate">
-        Configure {p.label} to use these models.
+        {tt("Configure {provider} to use these models.", { provider: p.label })}
       </span>
       <span className="shrink-0 text-[10px] underline-offset-2 group-hover:underline">
-        Open
+        {tt("Open")}
       </span>
     </button>
   );
@@ -575,6 +576,7 @@ function ModelRow({
   onPick: () => void;
   onToggleFavorite: () => void;
 }) {
+  const { tt } = useI18n();
   return (
     <DropdownMenuItem
       onSelect={(e) => {
@@ -594,7 +596,7 @@ function ModelRow({
           e.stopPropagation();
           onToggleFavorite();
         }}
-        title={favorite ? "Unfavorite" : "Favorite"}
+        title={favorite ? tt("Unfavorite") : tt("Favorite")}
         className={cn(
           "shrink-0 rounded p-0.5 transition-colors",
           favorite
@@ -624,7 +626,7 @@ function ModelRow({
           {model.label}
         </span>
         <span className="truncate text-[10.5px] leading-none text-muted-foreground">
-          {model.description}
+          {tt(model.description)}
         </span>
       </div>
 
@@ -643,14 +645,15 @@ function ModelRow({
 }
 
 function CapabilityBars({ caps }: { caps: ModelCapabilities }) {
+  const { tt } = useI18n();
   return (
     <div className="ml-auto flex items-center gap-1.5">
-      <CapBar icon={BrainIcon} value={caps.intelligence} label="Intelligence" />
-      <CapBar icon={FlashIcon} value={caps.speed} label="Speed" />
+      <CapBar icon={BrainIcon} value={caps.intelligence} label={tt("Intelligence")} />
+      <CapBar icon={FlashIcon} value={caps.speed} label={tt("Speed")} />
       <CapBar
         icon={CoinsDollarIcon}
         value={caps.cost}
-        label="Affordability"
+        label={tt("Affordability")}
       />
     </div>
   );

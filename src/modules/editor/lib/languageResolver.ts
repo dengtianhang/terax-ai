@@ -67,6 +67,11 @@ export function resolveLanguageSync(filename: string): LanguageResult | null {
   return cache.get(match(basenameOf(filename)).key) ?? null;
 }
 
+export function resolveLanguageId(filename: string): string | null {
+  const base = basenameOf(filename);
+  return match(base).def?.extensions[0] ?? extOf(base);
+}
+
 export async function resolveLanguage(
   filename: string,
 ): Promise<LanguageResult | null> {

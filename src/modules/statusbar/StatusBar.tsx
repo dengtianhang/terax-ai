@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import {
   Tooltip,
   TooltipContent,
@@ -16,6 +17,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { CwdBreadcrumb } from "./CwdBreadcrumb";
 import { DiagnosticsBadge } from "./DiagnosticsBadge";
 import { RecentDirectoriesMenu } from "./RecentDirectoriesMenu";
+import { WorkspaceDirectoryPicker } from "./WorkspaceDirectoryPicker";
 import { WorkspaceEnvSelector } from "./WorkspaceEnvSelector";
 
 type Props = {
@@ -23,6 +25,10 @@ type Props = {
   filePath?: string | null;
   home: string | null;
   onCd: (path: string) => void;
+  directoryPicker?: {
+    scopeKey: string;
+    onOpen: (path: string, inNewWindow: boolean) => void;
+  };
   onOpenRecentDirectory?: (path: string) => void;
   onOpenRecentInNewWindow?: (path: string) => void;
   onWorkspaceChange: (env: WorkspaceEnv) => void;
@@ -39,6 +45,7 @@ export function StatusBar({
   filePath,
   home,
   onCd,
+  directoryPicker,
   onOpenRecentDirectory,
   onOpenRecentInNewWindow,
   onWorkspaceChange,
@@ -47,12 +54,16 @@ export function StatusBar({
   hasComposer,
   privateActive,
 }: Props) {
+  const { tt } = useI18n();
   const panelOpen = useChatStore((s) => s.panelOpen);
 
   return (
     <footer className="flex h-8 shrink-0 items-center justify-between gap-3 pl-3 pr-4 text-[11px]">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <WorkspaceEnvSelector onSelect={onWorkspaceChange} />
+        {directoryPicker && (
+          <WorkspaceDirectoryPicker key={directoryPicker.scopeKey} onOpen={directoryPicker.onOpen} />
+        )}
         {onOpenRecentDirectory && (
           <RecentDirectoriesMenu onOpenDirectory={onOpenRecentDirectory} onOpenInNewWindow={onOpenRecentInNewWindow} />
         )}
@@ -64,15 +75,14 @@ export function StatusBar({
             <TooltipTrigger asChild>
               <span className="flex shrink-0 cursor-default items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-400">
                 <HugeiconsIcon icon={IncognitoIcon} size={11} strokeWidth={2} />
-                <span>Private: hidden from AI</span>
+                <span>{tt("Private: hidden from AI")}</span>
               </span>
             </TooltipTrigger>
             <TooltipContent
               side="top"
               className="max-w-64 text-[11px] leading-relaxed"
             >
-              AI can't see this terminal's output. Use it for secrets, SSH, or
-              anything you don't want sent to the model.
+              {tt("AI can't see this terminal's output. Use it for secrets, SSH, or anything you don't want sent to the model.")}
             </TooltipContent>
           </Tooltip>
         ) : null}

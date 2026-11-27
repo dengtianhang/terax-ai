@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useChatStore } from "../store/chatStore";
@@ -100,7 +101,7 @@ export function useWhisperRecording({
           if (text.trim()) onResult(text.trim());
         } catch (e) {
           console.error("stt.transcribe", e);
-          toast.error(e instanceof Error ? e.message : "Transcription failed");
+          toast.error(e instanceof Error ? e.message : getCurrentText("Transcription failed"));
         } finally {
           setState("idle");
         }
@@ -110,7 +111,7 @@ export function useWhisperRecording({
       setState("recording");
     } catch (e) {
       console.error("stt.getUserMedia", e);
-      toast.error("Microphone access failed");
+      toast.error(getCurrentText("Microphone access failed"));
       teardownStream();
       setState("idle");
     }

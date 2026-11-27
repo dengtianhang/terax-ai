@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback,
@@ -538,7 +539,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           const parents = new Set(deleted.map(dirname));
           await Promise.all([...parents].map((path) => fetchChildren(path)));
         }
-        if (failed > 0) toast.error("Delete failed for one or more items");
+        if (failed > 0) toast.error(getCurrentText("Delete failed for one or more items"));
       };
       await run();
     },
@@ -557,13 +558,13 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           resolve(resolution);
           if (dismiss) toast.dismiss(id);
         };
-        id = toast.warning(`"${name}" already exists`, {
+        id = toast.warning(getCurrentText('"{name}" already exists', { name }), {
           duration: Infinity,
           action: {
-            label: "Replace",
+            label: getCurrentText("Replace"),
             onClick: () => finish("replace", true),
           },
-          cancel: { label: "Skip", onClick: () => finish("skip", true) },
+          cancel: { label: getCurrentText("Skip"), onClick: () => finish("skip", true) },
           onDismiss: () => finish("skip", false),
         });
         conflictPromptsRef.current.set(id, () => finish("skip", true));
@@ -600,11 +601,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           await Promise.all([...parents].map((path) => fetchChildren(path)));
         }
         if (outcome.blocked > 0) {
-          toast.warning("Close destination before replacing");
+          toast.warning(getCurrentText("Close destination before replacing"));
         }
         if (outcome.failures > 0) {
           toast.error(
-            outcome.moved > 0 ? "Some items could not be moved" : "Move failed",
+            outcome.moved > 0 ? getCurrentText("Some items could not be moved") : getCurrentText("Move failed"),
           );
         }
       };

@@ -46,7 +46,7 @@ it("queues a second save behind the first result, including an undo to the origi
     mtime++;
     host.value().onChange("another edit");
     expect(await host.value().save()).toBe(false);
-    expect(toast.warning).toHaveBeenCalledWith("File changed on disk", expect.anything());
+    expect(toast.warning).toHaveBeenCalledWith("磁盘上的文件已更改", expect.anything());
   } finally {
     finish();
     host.unmount();

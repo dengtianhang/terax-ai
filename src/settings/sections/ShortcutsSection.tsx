@@ -29,10 +29,10 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
-import { useI18n } from "@/lib/i18n";
+import { getText, useI18n } from "@/lib/i18n";
 
 export function ShortcutsSection() {
-  const { t, tt } = useI18n();
+  const { locale, t, tt } = useI18n();
   const userShortcuts = usePreferencesStore((s) => s.shortcuts);
   const [search, setSearch] = useState("");
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
@@ -46,9 +46,11 @@ export function ShortcutsSection() {
     return base.filter(
       (s) =>
         s.label.toLowerCase().includes(lower) ||
-        s.group.toLowerCase().includes(lower),
+        s.group.toLowerCase().includes(lower) ||
+        getText(locale, s.label).toLowerCase().includes(lower) ||
+        getText(locale, s.group).toLowerCase().includes(lower),
     );
-  }, [search]);
+  }, [locale, search]);
 
   const onRecord = (id: ShortcutId, binding: KeyBinding) => {
     const next = { ...userShortcuts, [id]: [binding] };
@@ -117,7 +119,7 @@ export function ShortcutsSection() {
           return (
             <div key={group} className="flex flex-col gap-3">
               <h3 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                {group}
+                {tt(group)}
               </h3>
               <div className="flex flex-col divide-y divide-border/40 rounded-lg border border-border/60 bg-card/40 overflow-hidden">
                 {items.map((s) => (
@@ -142,10 +144,9 @@ export function ShortcutsSection() {
       <AlertDialog open={resetDialogOpen} onOpenChange={setResetDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Reset all shortcuts?</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Reset all shortcuts?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              This will revert all your custom keyboard shortcuts to their
-              factory defaults. This action cannot be undone.
+              {tt("This will revert all your custom keyboard shortcuts to their factory defaults. This action cannot be undone.")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -191,7 +192,7 @@ function ShortcutRow({
   return (
     <div className="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
       <div className="flex flex-col gap-0.5">
-        <span className="text-[12.5px] font-medium">{shortcut.label}</span>
+        <span className="text-[12.5px] font-medium">{tt(shortcut.label)}</span>
       </div>
 
       <div className="flex items-center gap-2">
@@ -216,7 +217,7 @@ function ShortcutRow({
                 </KbdGroup>
               ) : (
                 <span className="text-[11px] text-muted-foreground italic">
-                  Unassigned
+                  {tt("Unassigned")}
                 </span>
               )}
             </div>
@@ -257,6 +258,7 @@ function Recorder({
   onRecord: (b: KeyBinding) => void;
   onCancel: () => void;
 }) {
+  const { tt } = useI18n();
   const [_mods, setMods] = useState({
     ctrl: false,
     shift: false,
@@ -324,8 +326,8 @@ function Recorder({
 
   return (
     <div className="flex items-center gap-2 rounded bg-accent/50 px-2 py-1 text-[11px] ring-1 ring-accent">
-      <span className="animate-pulse font-medium">Recording...</span>
-      <span className="text-muted-foreground">(Esc to cancel)</span>
+      <span className="animate-pulse font-medium">{tt("Recording...")}</span>
+      <span className="text-muted-foreground">{tt("(Esc to cancel)")}</span>
     </div>
   );
 }

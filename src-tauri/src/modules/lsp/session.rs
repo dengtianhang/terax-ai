@@ -61,6 +61,7 @@ pub struct LspSession {
     #[cfg(windows)]
     _job: Option<crate::modules::proc::job::ProcessJob>,
     child: Arc<SharedChild>,
+    _jdtls_workspace: Option<super::jdtls::WorkspaceData>,
     stdin: Mutex<Option<ChildStdin>>,
     pub(super) exited: Arc<AtomicBool>,
 }
@@ -105,6 +106,7 @@ pub fn spawn(
     max_rss_mb: Option<u64>,
     on_message: Channel<Response>,
     on_exit: Channel<LspExit>,
+    jdtls_workspace: Option<super::jdtls::WorkspaceData>,
 ) -> Result<Arc<LspSession>, String> {
     let mut cmd = Command::new(binary);
     cmd.args(args)
@@ -158,6 +160,7 @@ pub fn spawn(
         #[cfg(windows)]
         _job: job,
         child: child.clone(),
+        _jdtls_workspace: jdtls_workspace,
         stdin: Mutex::new(Some(stdin)),
         exited: exited.clone(),
     });
@@ -293,6 +296,7 @@ mod tests {
     fn dummy_session(child: Arc<SharedChild>, stdin: Option<ChildStdin>) -> LspSession {
         LspSession {
             child,
+            _jdtls_workspace: None,
             stdin: Mutex::new(stdin),
             exited: Arc::new(AtomicBool::new(false)),
         }

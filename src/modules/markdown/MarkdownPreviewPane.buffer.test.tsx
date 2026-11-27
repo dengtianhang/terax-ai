@@ -139,10 +139,10 @@ describe("connected Markdown preview source", () => {
   });
 
   it.each([
-    [{ status: "loading" }, "Loading"],
+    [{ status: "loading" }, "正在加载"],
     [{ status: "error", message: "denied" }, "denied"],
-    [{ status: "binary", size: 2 }, "Binary file"],
-    [{ status: "toolarge", size: 20, limit: 10 }, "limit 10"],
+    [{ status: "binary", size: 2 }, "二进制文件"],
+    [{ status: "toolarge", size: 20, limit: 10 }, "10 字节上限"],
   ] as const)(
     "never reads or watches the file for %j on its first frame",
     (buffer, message) => {
@@ -164,7 +164,7 @@ describe("connected Markdown preview source", () => {
     expect(native.invoke).not.toHaveBeenCalled();
     expect(native.watchAdd).not.toHaveBeenCalled();
     expect(text(host.value())).not.toContain("legacy-old");
-    expect(text(host.value())).not.toContain("Loading");
+    expect(text(host.value())).not.toContain("正在加载");
   });
 
   it("keeps legacy content mode without disk access or a loading label", async () => {
@@ -174,7 +174,7 @@ describe("connected Markdown preview source", () => {
     expect(native.watchAdd).not.toHaveBeenCalled();
     expect(native.fileWritten).not.toHaveBeenCalled();
     expect(text(host.value())).toContain("legacy-live");
-    expect(text(host.value())).not.toContain("Loading");
+    expect(text(host.value())).not.toContain("正在加载");
   });
 
   it("keeps independent disk reads and matching external reloads", async () => {

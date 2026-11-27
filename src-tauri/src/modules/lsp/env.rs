@@ -31,16 +31,22 @@ pub fn server_env_overlay() -> &'static HashMap<String, String> {
 }
 
 pub fn resolve_binary(command: &str) -> Option<PathBuf> {
+    resolve_binaries(command).next()
+}
+
+pub fn resolve_binaries(command: &str) -> impl Iterator<Item = PathBuf> + '_ {
     let command = command.trim();
-    if command.is_empty() {
-        return None;
-    }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let path = server_env_overlay()
-        .get("PATH")
-        .cloned()
-        .or_else(|| std::env::var("PATH").ok());
-    which::which_in(command, path, cwd).ok()
+    let candidates = if command.is_empty() {
+        None
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        let path = server_env_overlay()
+            .get("PATH")
+            .cloned()
+            .or_else(|| std::env::var("PATH").ok());
+        which::which_in_all(command, path, cwd).ok()
+    };
+    candidates.into_iter().flatten()
 }
 
 #[cfg(unix)]

@@ -8,9 +8,12 @@ function Progress({
   value,
   ...props
 }: React.ComponentProps<typeof ProgressPrimitive.Root>) {
+  const indeterminate = value === null;
+
   return (
     <ProgressPrimitive.Root
       data-slot="progress"
+      value={value}
       className={cn(
         "relative flex h-3 w-full items-center overflow-x-hidden rounded-full bg-muted",
         className,
@@ -19,8 +22,16 @@ function Progress({
     >
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
-        className="size-full flex-1 bg-primary/90 transition-all"
-        style={{ transform: `translateX(-${100 - (value || 0)}%)` }}
+        className={
+          indeterminate
+            ? "h-full w-full shrink-0 rounded-full bg-primary/90 opacity-60 motion-safe:w-1/3 motion-safe:animate-progress-indeterminate motion-safe:opacity-100"
+            : "size-full flex-1 bg-primary/90 transition-all"
+        }
+        style={
+          indeterminate
+            ? undefined
+            : { transform: `translateX(-${100 - (value || 0)}%)` }
+        }
       />
     </ProgressPrimitive.Root>
   );

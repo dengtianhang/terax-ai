@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { isPrimaryModifierPressed } from "@/lib/platform";
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
@@ -165,6 +166,7 @@ export function PendingRow({
   onCommit,
   onCancel,
 }: PendingRowProps) {
+  const { tt } = useI18n();
   return (
     <div
       className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
@@ -178,7 +180,7 @@ export function PendingRow({
       )}
       <InlineInput
         initial=""
-        placeholder={kind === "dir" ? "New folder" : "New file"}
+        placeholder={kind === "dir" ? tt("New folder") : tt("New file")}
         onCommit={onCommit}
         onCancel={onCancel}
       />

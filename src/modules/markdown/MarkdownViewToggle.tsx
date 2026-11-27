@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { LayoutTwoColumnIcon, SourceCodeIcon, ViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,7 @@ export function MarkdownViewToggle({
   renderedDisabled,
   renderedHint,
 }: Props) {
+  const { tt } = useI18n();
   return (
     <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-card/85 p-0.5 text-[11px] shadow-sm">
       <button
@@ -36,7 +38,7 @@ export function MarkdownViewToggle({
         )}
       >
         <HugeiconsIcon icon={SourceCodeIcon} size={12} strokeWidth={1.8} />
-        Raw
+        {tt("Raw")}
       </button>
       {showSplit && (
         <button
@@ -58,7 +60,7 @@ export function MarkdownViewToggle({
             size={12}
             strokeWidth={1.8}
           />
-          Split
+          {tt("Split")}
         </button>
       )}
       {showSplit && <div aria-hidden="true" className="mx-0.5 h-4 w-px bg-border/70" />}
@@ -77,7 +79,7 @@ export function MarkdownViewToggle({
         )}
       >
         <HugeiconsIcon icon={ViewIcon} size={12} strokeWidth={1.8} />
-        Rendered
+        {tt("Rendered")}
       </button>
     </div>
   );

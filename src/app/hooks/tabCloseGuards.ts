@@ -39,11 +39,17 @@ export type CloseManyHazards = {
   busyLeafIds: number[];
 };
 
-export type CloseManyPending = CloseManyHazards & {
-  kind: CloseManyKind;
-  anchorId: number;
-  plan: CloseTabsPlan;
-};
+export type CloseManyTarget =
+  | { kind: CloseManyKind; anchorId: number; plan: CloseTabsPlan }
+  | {
+      kind: "directory";
+      getTabs: () => readonly Tab[];
+      isCurrent: () => boolean;
+      onOpen: () => void;
+      onDirty: () => void;
+    };
+
+export type CloseManyPending = CloseManyTarget & CloseManyHazards;
 
 export function hasCloseManyHazards(hazards: CloseManyHazards): boolean {
   return hazards.dirtyIds.length > 0 || hazards.busyLeafIds.length > 0;

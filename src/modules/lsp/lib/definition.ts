@@ -5,6 +5,8 @@ export type LspNavigationResult =
   | "done"
   | "not-found"
   | "unavailable"
+  | "indexing"
+  | "source-unavailable"
   | "stale"
   | "error";
 

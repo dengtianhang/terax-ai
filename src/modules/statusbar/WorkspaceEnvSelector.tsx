@@ -30,7 +30,7 @@ function WorkspaceEnvSelectorWindows({ onSelect }: Props) {
   const distros = useWorkspaceEnvStore((s) => s.distros);
   const loading = useWorkspaceEnvStore((s) => s.loading);
   const error = useWorkspaceEnvStore((s) => s.error);
-  const { t } = useI18n();
+  const { tt, t } = useI18n();
   const refreshDistros = useWorkspaceEnvStore((s) => s.refreshDistros);
 
   const handleOpenChange = (open: boolean) => {
@@ -59,16 +59,16 @@ function WorkspaceEnvSelectorWindows({ onSelect }: Props) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">
         <DropdownMenuItem onSelect={() => onSelect(LOCAL_WORKSPACE)}>
-            {t("workspace.windows")} Local
+            {t("workspace.windows")} {tt("Local")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         {distros.length === 0 ? (
           <DropdownMenuItem disabled>
             {loading
-              ? "Loading WSL distros..."
+              ? tt("Loading WSL distros...")
               : error
-                ? "WSL unavailable"
-                : "No WSL distros found"}
+                ? tt("WSL unavailable")
+                : tt("No WSL distros found")}
           </DropdownMenuItem>
         ) : (
           distros.map((distro) => (
@@ -83,7 +83,7 @@ function WorkspaceEnvSelectorWindows({ onSelect }: Props) {
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void refreshDistros()}>
           <HugeiconsIcon icon={Refresh01Icon} size={13} strokeWidth={1.75} />
-          Refresh
+          {tt("Refresh")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

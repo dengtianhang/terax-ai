@@ -1,3 +1,4 @@
+import { getCurrentText, useI18n } from "@/lib/i18n";
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
 import { getCustomEndpointKey, getKey } from "@/modules/ai/lib/keyring";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
@@ -94,6 +95,7 @@ export type EditorPaneHandle = {
 
 type Props = {
   path: string;
+  projectRoot?: string | null;
   active?: boolean;
   overrideLanguage?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
@@ -117,6 +119,7 @@ function formatBytes(n: number): string {
 // skip re-rendering entirely when App re-renders (terminal events, tab churn).
 export const EditorPane = memo(
   forwardRef<EditorPaneHandle, Props>(function EditorPane(props, ref) {
+    const { tt } = useI18n();
     const { path, active = true, overrideLanguage, onDirtyChange, onSaved, onClose, onBufferStateChange, onScrollElement } = props;
 
     const { doc, onChange, save, reload, adoptDiskText, openAnyway } =
@@ -235,22 +238,22 @@ export const EditorPane = memo(
           try {
             res = await lspFormatDocument(view);
           } catch (e) {
-            toast.error("Language server format failed", {
+            toast.error(getCurrentText("Language server format failed"), {
               description: String(e),
             });
           }
           if (res === "unsupported" && !warnedNoFormatRef.current) {
             warnedNoFormatRef.current = true;
-            toast.warning("Format on save skipped", {
+            toast.warning(getCurrentText("Format on save skipped"), {
               description:
-                "The active language server has no formatter. Pick an external one in Settings (Ruff for Python, Prettier, rustfmt, ...).",
+                getCurrentText("The active language server has no formatter. Pick an external one in Settings (Ruff for Python, Prettier, rustfmt, ...)."),
             });
           }
         } else if (!warnedNoLspRef.current) {
           warnedNoLspRef.current = true;
-          toast.warning("Format on save skipped", {
+          toast.warning(getCurrentText("Format on save skipped"), {
             description:
-              "No active language server for this file. Enable one in the statusbar, or pick an external formatter in Settings.",
+              getCurrentText("No active language server for this file. Enable one in the statusbar, or pick an external formatter in Settings."),
           });
         }
       }
@@ -266,7 +269,7 @@ export const EditorPane = memo(
           prefs.editorCustomFormatCommand,
         );
         if (error) {
-          toast.error(`${formatter} format failed`, { description: error });
+          toast.error(getCurrentText("{formatter} format failed", { formatter }), { description: error });
         } else {
           const readBack = await readFileText(pathRef.current);
           if (readBack !== null && view && view.state.doc === docAtSave) {
@@ -473,7 +476,7 @@ export const EditorPane = memo(
       });
     }, [doc]);
 
-    const lspExt = useLspExtension(path, langId, doc.status === "ready");
+    const lspExt = useLspExtension(path, langId, doc.status === "ready", props.projectRoot);
     useEffect(() => {
       lspActiveRef.current = lspExt !== null;
       const view = cmRef.current?.view;
@@ -618,7 +621,7 @@ export const EditorPane = memo(
     if (doc.status === "loading") {
       return (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-          Loading…
+          {tt("Loading…")}
         </div>
       );
     }
@@ -695,11 +698,11 @@ export const EditorPane = memo(
       return (
         <div className="flex h-full flex-col items-center justify-center gap-1 px-6 text-center">
           <div className="text-sm text-foreground">
-            {doc.status === "binary" ? "Binary file" : "File too large"}
+            {doc.status === "binary" ? tt("Binary file") : tt("File too large")}
           </div>
           <div className="text-xs text-muted-foreground">
             {formatBytes(doc.size)} ·{" "}
-            {canForce ? "syntax features disabled" : "preview not supported"}
+            {canForce ? tt("syntax features disabled") : tt("preview not supported")}
           </div>
           {canForce && (
             <button
@@ -707,7 +710,7 @@ export const EditorPane = memo(
               onClick={openAnyway}
               className="mt-2 rounded-md border border-border bg-muted/60 px-3 py-1 text-xs text-foreground hover:bg-accent"
             >
-              Open anyway
+              {tt("Open anyway")}
             </button>
           )}
         </div>

@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import type { Chat, UIMessage } from "@ai-sdk/react";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -372,7 +373,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
       .catch((error) => {
         // Stay on the current conversation: opening this one empty could later
         // overwrite a healthy file that was only momentarily unreadable.
-        toast.error("Could not open conversation", {
+        toast.error(getCurrentText("Could not open conversation"), {
           id: `conversation-open:${id}`,
           description: String(error),
         });

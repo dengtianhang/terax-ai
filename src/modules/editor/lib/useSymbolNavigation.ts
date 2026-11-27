@@ -85,7 +85,13 @@ export function useSymbolNavigation(
               usePreferencesStore.getState().locale,
               status === "ambiguous"
                 ? "editor.navigationAmbiguous"
-                : "editor.navigationNoResult",
+                : status === "indexing"
+                  ? "lsp.javaIndexing"
+                  : status === "source-unavailable"
+                    ? "editor.javaClassSourceUnavailable"
+                    : status === "error"
+                      ? "editor.navigationRequestFailed"
+                      : "editor.navigationNoResult",
             ),
           );
         });

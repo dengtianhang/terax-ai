@@ -232,11 +232,11 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
           <div className="py-1" ref={scrollRef}>
             {searching && results.length === 0 ? (
               <div className="px-3 py-2 text-[11px] text-muted-foreground">
-                Searching…
+                {tt("Searching…")}
               </div>
             ) : results.length === 0 ? (
               <div className="px-3 py-2 text-[11px] text-muted-foreground">
-                No matches
+                {tt("No matches")}
               </div>
             ) : (
               results.map((hit, index) => {
@@ -284,7 +284,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
                           className={COMPACT_ITEM}
                           onSelect={() => onOpenFile(hit.path)}
                         >
-                          Open
+                          {tt("Open")}
                         </ContextMenuItem>
                       )}
                       {hit.is_dir && onRevealInTerminal && (
@@ -292,7 +292,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
                           className={COMPACT_ITEM}
                           onSelect={() => onRevealInTerminal(hit.path)}
                         >
-                          Open in Terminal
+                          {tt("Open in Terminal")}
                         </ContextMenuItem>
                       )}
                       {hit.is_dir && onOpenInSourceControl && (
@@ -300,7 +300,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
                           className={COMPACT_ITEM}
                           onSelect={() => onOpenInSourceControl(hit.path)}
                         >
-                          Open in Source Control
+                          {tt("Open in Source Control")}
                         </ContextMenuItem>
                       )}
                       {hit.is_dir && onOpenGitHistory && (
@@ -308,28 +308,28 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
                           className={COMPACT_ITEM}
                           onSelect={() => onOpenGitHistory(hit.path)}
                         >
-                          Open Git History
+                          {tt("Open Git History")}
                         </ContextMenuItem>
                       )}
                       <ContextMenuItem
                         className={COMPACT_ITEM}
                         onSelect={() => void revealInFinder(hit.path)}
                       >
-                        Reveal in Finder
+                        {tt("Reveal in Finder")}
                       </ContextMenuItem>
                       <ContextMenuSeparator />
                       <ContextMenuItem
                         className={COMPACT_ITEM}
                         onSelect={() => void copyToClipboard(hit.path)}
                       >
-                        Copy Path
+                        {tt("Copy Path")}
                       </ContextMenuItem>
                       <ContextMenuSeparator />
                       <ContextMenuItem
                         className={COMPACT_ITEM}
                         onSelect={() => onAttachToAgent?.(hit.path)}
                       >
-                        Attach to Agent
+                        {tt("Attach to Agent")}
                       </ContextMenuItem>
                     </ContextMenuContent>
                   </ContextMenu>
@@ -338,7 +338,7 @@ export const ExplorerSearch = forwardRef<ExplorerSearchHandle, Props>(function E
             )}
             {truncated && results.length > 0 ? (
               <div className="px-3 py-1.5 text-[10px] text-muted-foreground">
-                Showing partial results — refine your query.
+                {tt("Showing partial results — refine your query.")}
               </div>
             ) : null}
           </div>

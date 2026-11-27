@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { notifyDocumentSaved } from "@/modules/lsp";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv, workspaceScopeKey } from "@/modules/workspace";
@@ -82,11 +83,11 @@ export function useDocument({ path, onDirtyChange }: Options) {
           if (!isCurrent()) return false;
           if (stat && stat.mtime !== known) {
             const name = path.split(/[\\/]/).pop() ?? path;
-            toast.warning("File changed on disk", {
+            toast.warning(getCurrentText("File changed on disk"), {
               id: `save-conflict:${path}`,
-              description: `${name} was modified by another program while you had unsaved changes. Overwrite to keep your version.`,
+              description: getCurrentText("{name} was modified by another program while you had unsaved changes. Overwrite to keep your version.", { name }),
               action: {
-                label: "Overwrite",
+                label: getCurrentText("Overwrite"),
                 onClick: () => void enqueue(true).catch((error) => toast.error(String(error))),
               },
             });

@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import {
   clearAgentActivity,
   ensureAgentActivityListener,
@@ -121,17 +122,17 @@ export async function openPty(
         if (notice !== undefined) toast.dismiss(notice);
         notice = undefined;
       } else if (status === "stalled" || status === "failed") {
-        notice = toast.error("Terminal output paused", {
+        notice = toast.error(getCurrentText("Terminal output paused"), {
           id: notice,
           duration: Number.POSITIVE_INFINITY,
           description:
             status === "failed"
-              ? "The terminal could not process output. Reopen this terminal to recover."
-              : "Waiting for the terminal connection. Delivery will resume automatically.",
+              ? getCurrentText("The terminal could not process output. Reopen this terminal to recover.")
+              : getCurrentText("Waiting for the terminal connection. Delivery will resume automatically."),
           action:
             status === "failed"
               ? undefined
-              : { label: "Retry", onClick: () => stream.retry() },
+              : { label: getCurrentText("Retry"), onClick: () => stream.retry() },
         });
       }
     },

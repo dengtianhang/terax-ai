@@ -199,11 +199,8 @@ export function findLocalFunctionUsages(
 export type DefinitionOutcome =
   | "language-server"
   | "local"
-  | "not-found"
   | "ambiguous"
-  | "unavailable"
-  | "error"
-  | "stale";
+  | Exclude<LspNavigationResult, "done">;
 
 function selectSymbol(view: EditorView, range: Range): void {
   const selection = EditorSelection.range(range.from, range.to);
@@ -215,12 +212,11 @@ function selectSymbol(view: EditorView, range: Range): void {
 }
 
 function fallbackStatus(
-  remote: LspNavigationResult,
+  remote: Exclude<LspNavigationResult, "done" | "stale">,
   local: LocalFailure["status"],
 ): DefinitionOutcome {
   if (local === "ambiguous") return "ambiguous";
-  if (remote === "error" || remote === "unavailable") return remote;
-  return "not-found";
+  return remote;
 }
 
 export async function navigateToFunctionDefinition(

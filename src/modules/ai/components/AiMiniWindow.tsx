@@ -214,6 +214,7 @@ function Body({
 }
 
 function PlanModeStrip() {
+  const { tt } = useI18n();
   const active = usePlanStore((s) => s.active);
   const queueLen = usePlanStore((s) => s.queue.length);
   const disable = usePlanStore((s) => s.disable);
@@ -221,9 +222,9 @@ function PlanModeStrip() {
   return (
     <div className="flex shrink-0 items-center gap-2 border-b border-border/40 bg-muted/40 px-3 py-1.5">
       <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />
-      <span className="text-[11px] font-medium text-foreground">Plan mode</span>
+      <span className="text-[11px] font-medium text-foreground">{tt("Plan mode")}</span>
       <span className="text-[11px] text-muted-foreground">
-        {queueLen > 0 ? `· ${queueLen} queued` : "· no edits queued"}
+        {queueLen > 0 ? tt("· {count} queued", { count: queueLen }) : tt("· no edits queued")}
       </span>
       <span className="flex-1" />
       <button
@@ -231,7 +232,7 @@ function PlanModeStrip() {
         onClick={() => disable()}
         className="rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
-        Exit
+        {tt("Exit")}
       </button>
     </div>
   );
@@ -246,6 +247,7 @@ function EmptyShell({
   onExpand: () => void;
   onHeaderPointerDown: (e: React.PointerEvent) => void;
 }) {
+  const { tt } = useI18n();
   return (
     <>
       <Header
@@ -256,7 +258,7 @@ function EmptyShell({
         onHeaderPointerDown={onHeaderPointerDown}
       />
       <div className="flex flex-1 items-center justify-center text-[11px] text-muted-foreground">
-        Loading sessions…
+        {tt("Loading sessions…")}
       </div>
     </>
   );
@@ -295,7 +297,7 @@ function Header({
         {isBusy ? (
           <span className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground">
             <Spinner className="size-2.5" />
-            <span className="max-w-32 truncate">{step ?? "Thinking…"}</span>
+            <span className="max-w-32 truncate">{step ?? tt("Thinking…")}</span>
           </span>
         ) : null}
         <SessionPicker />
@@ -376,7 +378,7 @@ function ContextIndicator({ messages }: { messages: UIMessage[] }) {
             <span className="font-mono text-foreground">{modelLabel}</span>
           </div>
           <div className="mt-1 flex items-center justify-between text-muted-foreground">
-            <span>{lastInput > 0 ? "Last request" : "Estimated context"}</span>
+            <span>{lastInput > 0 ? tt("Last request") : tt("Estimated context")}</span>
             <span className="font-mono text-foreground">
               {formatTokens(used)}
             </span>
@@ -429,8 +431,8 @@ function ContextIndicator({ messages }: { messages: UIMessage[] }) {
         <ContextContentFooter>
           <span className="text-[10px] italic text-muted-foreground">
             {lastInput > 0
-              ? "Last request reflects current context size; session totals are cumulative."
-              : "Token count is approximate (chars / 4)."}
+              ? tt("Last request reflects current context size; session totals are cumulative.")
+              : tt("Token count is approximate (chars / 4).")}
           </span>
         </ContextContentFooter>
       </ContextContent>
@@ -463,7 +465,7 @@ function SessionPicker() {
           )}
           title={tt("Switch session")}
         >
-          <span className="truncate">{active.title || "New chat"}</span>
+          <span className="truncate">{tt(active.title || "New chat")}</span>
           <HugeiconsIcon
             icon={ArrowDown01Icon}
             size={10}
@@ -524,7 +526,7 @@ function SessionRow({
       )}
     >
       <span className="min-w-0 flex-1 truncate">
-        {session.title || "New chat"}
+        {tt(session.title || "New chat")}
       </span>
       <button
         type="button"
@@ -543,15 +545,16 @@ function SessionRow({
 }
 
 function EmptyState({ onPick }: { onPick: (text: string) => void }) {
+  const { tt } = useI18n();
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-6 px-8 py-10 text-center">
       <img src="/logo.png" alt="Terax" className="size-14 opacity-90" />
       <div className="space-y-1.5">
         <p className="text-[14px] font-semibold tracking-tight">
-          Ask Terax anything
+          {tt("Ask Terax anything")}
         </p>
         <p className="max-w-[18rem] text-[11.5px] leading-relaxed text-muted-foreground">
-          Terax sees the active terminal — cwd, recent commands, and output.
+          {tt("Terax sees the active terminal — cwd, recent commands, and output.")}
         </p>
       </div>
       <div className="flex w-full flex-col gap-2.5">
@@ -570,10 +573,10 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
             </div>
             <div className="min-w-0 flex-1">
               <div className="text-[12px] font-medium text-foreground">
-                {s.label}
+                {tt(s.label)}
               </div>
               <div className="text-[10.5px] text-muted-foreground">
-                {s.hint}
+                {tt(s.hint)}
               </div>
             </div>
           </button>

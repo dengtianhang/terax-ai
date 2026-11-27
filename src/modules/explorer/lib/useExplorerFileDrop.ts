@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useEffect, useRef, useState } from "react";
@@ -85,7 +86,7 @@ export function useExplorerFileDrop({
             workspace,
           })
             .then(reportCopyFailures)
-            .catch((err) => toast.error(`Copy failed: ${String(err)}`))
+            .catch((err) => toast.error(getCurrentText("Copy failed: {error}", { error: String(err) })))
             .finally(() => {
               if (
                 !disposed &&

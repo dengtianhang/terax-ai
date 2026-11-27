@@ -156,8 +156,10 @@ function mountTabBar(props = tabBarProps()) {
 }
 
 const cleanups: (() => void)[] = [];
+const initialLocale = usePreferencesStore.getState().locale;
 let observers: ReturnType<typeof observeSizes>;
 beforeEach(() => {
+  usePreferencesStore.setState({ locale: "en-US" });
   vi.clearAllMocks();
   fileApi.desktop = true;
   fileApi.invoke
@@ -190,6 +192,7 @@ afterEach(async () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
+  usePreferencesStore.setState({ locale: initialLocale });
   vi.unstubAllGlobals();
 });
 function setup() {

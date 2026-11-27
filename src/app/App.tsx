@@ -43,6 +43,7 @@ import {
   editableEditorHandle,
   isEditableEditorTab,
   navigateEditableEditor,
+  resolveOpenEditorPath,
   type EditorNavigation,
 } from "@/modules/editor/lib/editorInteraction";
 import { FileExplorer, type FileExplorerHandle } from "@/modules/explorer";
@@ -53,6 +54,8 @@ import {
   type SearchTarget,
 } from "@/modules/header";
 import { setLspNavigator } from "@/modules/lsp";
+import type { JavaClassSource } from "@/modules/lsp/lib/navigator";
+import { ProjectLspPrompt } from "@/modules/lsp/components/ProjectLspPrompt";
 import type { PreviewPaneHandle } from "@/modules/preview";
 import { openSettingsWindow } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -167,8 +170,12 @@ import {
 const BenchBridge = __TERAX_BENCH__
   ? lazy(() => import("@/bench/BenchBridge"))
   : null;
+const JavaClassSourceDialog = lazy(
+  () => import("@/modules/editor/JavaClassSourceDialog"),
+);
 
 export default function App() {
+  const { tt } = useI18n();
   const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
   const activeSpaceId = useSpaces((s) => s.activeId);
   const spacesHydrated = useSpaces((s) => s.hydrated);
@@ -479,6 +486,16 @@ export default function App() {
 
   useWindowTitle(activeTab, explorerRoot);
 
+  const lspProjectRoot =
+    workspaceEnv.kind === "local" &&
+    explorerRoot &&
+    !/^(?:[a-z]:)?\/$/i.test(explorerRoot) &&
+    (IS_WINDOWS
+      ? explorerRoot.toLowerCase() !== home?.toLowerCase()
+      : explorerRoot !== home)
+      ? explorerRoot
+      : null;
+
   useEffect(() => {
     const addon = activeLeafId === null ? undefined : searchAddons.current.get(activeLeafId);
     const editor = editorRefs.current.get(activeId);
@@ -547,6 +564,7 @@ export default function App() {
     cancelTerminalClose,
     confirmDeleteClose,
     cancelDeleteClose,
+    requestCloseMany,
     confirmCloseMany,
     cancelCloseMany,
     handlePathsDeleted,
@@ -760,14 +778,16 @@ export default function App() {
     [activeLeafId],
   );
 
-  const recentDirectoriesAvailable =
-    workspaceReady &&
+  const directoryPickerAvailable =
+    spacesHydrated &&
     activeSpace?.env.kind === "local" &&
     workspaceEnv.kind === "local";
+  const recentDirectoriesAvailable = workspaceReady && directoryPickerAvailable;
   const handleWorkspaceDirectoryChange = useCallback(
-    (path: string, fromRecent = false) => {
+    (path: string, source: "breadcrumb" | "recent" | "picker" = "breadcrumb") => {
       if (!spacesHydrated || !activeSpaceId || !activeSpace) return;
-      if (fromRecent && !recentDirectoriesAvailable) return;
+      if (source === "recent" && !recentDirectoriesAvailable) return;
+      if (source === "picker" && !directoryPickerAvailable) return;
       const selection = ++workspaceSelectionRef.current;
       const isCurrent = () => {
         const state = useSpaces.getState();
@@ -777,7 +797,7 @@ export default function App() {
           workspaceSelectionRef.current === selection &&
           state.activeId === activeSpaceId &&
           workspaceScopeKey(runtime) === workspaceScopeKey(workspaceEnv) &&
-          (!fromRecent ||
+          (source !== "recent" ||
             (state.spaces.includes(activeSpace) &&
               isWorkspaceReady(
                 state.hydrated,
@@ -792,25 +812,56 @@ export default function App() {
         activeSpace.env,
         isCurrent,
         (root) => {
-          setWorkspaceEnv(activeSpace.env);
-          useSpaces.getState().setRoot(activeSpaceId, root);
-          sendCd(root);
-          if (
-            activeSpace.env.kind === "local" &&
-            workspaceEnv.kind === "local" &&
-            normalizeRecentLocalPath(root, IS_WINDOWS) !== null
-          ) {
-            void recordRecentDirectory(root).catch(() =>
-              toast.error(
-                translate(
-                  usePreferencesStore.getState().locale,
-                  "recentDirectories.saveFailed",
+          const replace = source === "picker" && root !== activeSpace.root;
+          const showDirtyMessage = () => {
+            toast.error(translate(usePreferencesStore.getState().locale, "workspace.openDirectoryDirty"));
+          };
+          const open = () => {
+            if (!isCurrent()) return;
+            const currentTabs = tabsRef.current;
+            if (replace && currentTabs.some((tab) =>
+              tab.spaceId === activeSpaceId && tab.kind === "editor" && tab.dirty,
+            )) {
+              showDirtyMessage();
+              return;
+            }
+            setWorkspaceEnv(activeSpace.env);
+            useSpaces.getState().setRoot(activeSpaceId, root);
+            if (replace) {
+              replaceTabs(currentTabs.filter((tab) => tab.spaceId !== activeSpaceId), 0);
+              setActiveSpaceForNewTabs(activeSpaceId);
+              newTab(root);
+            } else {
+              sendCd(root);
+            }
+            if (
+              activeSpace.env.kind === "local" &&
+              workspaceEnv.kind === "local" &&
+              normalizeRecentLocalPath(root, IS_WINDOWS) !== null
+            ) {
+              void recordRecentDirectory(root).catch(() =>
+                toast.error(
+                  translate(
+                    usePreferencesStore.getState().locale,
+                    "recentDirectories.saveFailed",
+                  ),
                 ),
-              ),
-            );
+              );
+            }
+          };
+          if (replace) {
+            void requestCloseMany({
+              kind: "directory",
+              getTabs: () => tabsRef.current.filter((tab) => tab.spaceId === activeSpaceId),
+              isCurrent,
+              onOpen: open,
+              onDirty: showDirtyMessage,
+            });
+          } else {
+            open();
           }
         },
-        fromRecent
+        source !== "breadcrumb"
           ? {
               requireDirectory: true,
               onUnavailable: () =>
@@ -832,15 +883,22 @@ export default function App() {
       workspaceEnv,
       setWorkspaceEnv,
       sendCd,
+      directoryPickerAvailable,
       recentDirectoriesAvailable,
+      requestCloseMany,
+      replaceTabs,
+      setActiveSpaceForNewTabs,
+      newTab,
     ],
   );
 
-  const openRecentInNewWindow = useCallback((path: string) => {
-    if (!recentDirectoriesAvailable) return;
+  const openDirectoryInNewWindow = useCallback((path: string) => {
+    if (!directoryPickerAvailable || !activeSpaceId) return;
     const request = ++workspaceSelectionRef.current;
     const isCurrent = () => workspaceContextRef.current === workspaceContext &&
-      workspaceSelectionRef.current === request;
+      workspaceSelectionRef.current === request &&
+      useSpaces.getState().activeId === activeSpaceId &&
+      useWorkspaceEnvStore.getState().env.kind === "local";
     const reportUnavailable = () => toast.error(translate(
       usePreferencesStore.getState().locale, "recentDirectories.unavailable",
     ));
@@ -851,7 +909,7 @@ export default function App() {
         ))), reportUnavailable,
       );
     }, { requireDirectory: true, onUnavailable: reportUnavailable });
-  }, [recentDirectoriesAvailable, workspaceContext, workspaceEnv]);
+  }, [activeSpaceId, directoryPickerAvailable, workspaceContext, workspaceEnv]);
 
   const cdInNewTab = useCallback(
     (path: string) => {
@@ -1463,6 +1521,8 @@ export default function App() {
   const pendingEditorNavigation = useRef<Map<number, EditorNavigation>>(
     new Map(),
   );
+  const [javaClassSource, setJavaClassSource] =
+    useState<JavaClassSource | null>(null);
   const getCurrentSearchScope = useCallback(() => {
     const state = useSpaces.getState();
     return resolveSearchScope({ hydrated: state.hydrated, activeSpace: state.spaces.find((space) => space.id === state.activeId), workspace: useWorkspaceEnvStore.getState().env, failedRootSpaceIds: state.failedRootSpaceIds });
@@ -1479,14 +1539,15 @@ export default function App() {
       const spaceId = useSpaces.getState().activeId;
       if (!spaceId) return;
       const context = workspaceContextRef.current;
-      const id = openFileTab(path, true, { spaceId });
+      const editorPath = resolveOpenEditorPath(tabsRef.current, path, spaceId);
+      const id = openFileTab(editorPath, true, { spaceId });
       const existing = tabsRef.current.find((tab) => tab.id === id);
       if (existing?.kind === "editor" && existing.markdownView === "rendered") {
         setMarkdownView(id, "raw");
       }
       const isValid = () => workspaceContextRef.current === context &&
         activeIdRef.current === id && tabsRef.current.some((tab) =>
-          tab.id === id && tab.kind === "editor" && tab.spaceId === spaceId && tab.path === path,
+          tab.id === id && tab.kind === "editor" && tab.spaceId === spaceId && tab.path === editorPath,
         );
       const navigation = { line, column, focus: true, isValid };
       const pending = pendingEditorNavigation.current;
@@ -1536,7 +1597,10 @@ export default function App() {
   });
 
   useEffect(() => {
-    setLspNavigator({ openFile: openContentHit });
+    setLspNavigator({
+      openFile: openContentHit,
+      openJavaSource: setJavaClassSource,
+    });
     return () => setLspNavigator(null);
   }, [openContentHit]);
 
@@ -1708,6 +1772,12 @@ export default function App() {
               <ResizablePanel id="workspace" defaultSize="78%" minSize="30%">
                 <div className="h-full min-h-0 pl-0.5 pr-2">
                   <div className="terax-pane flex h-full min-h-0 flex-col">
+                    {lspProjectRoot && (
+                      <ProjectLspPrompt
+                        key={workspaceContextKey}
+                        root={lspProjectRoot}
+                      />
+                    )}
                     <div className="relative min-h-0 flex-1">
                       <WorkspaceSurface
                         tabs={surfaceTabs}
@@ -1738,9 +1808,7 @@ export default function App() {
                           role="alert"
                           className="absolute inset-0 flex items-center justify-center p-6 text-sm text-muted-foreground"
                         >
-                          Could not authorize a restored terminal directory.
-                          Close this tab or choose a valid workspace directory
-                          before opening a new terminal.
+                          {tt("Could not authorize a restored terminal directory. Close this tab or choose a valid workspace directory before opening a new terminal.")}
                         </div>
                       )}
                       <WorkspaceEmptyState
@@ -1770,16 +1838,27 @@ export default function App() {
 
           {!zenMode && (
             <StatusBar
-              cwd={activeCwd}
+              cwd={activeCwd ?? explorerRoot}
               filePath={activeFilePath}
               home={home}
               onCd={handleWorkspaceDirectoryChange}
-              onOpenRecentDirectory={
-                recentDirectoriesAvailable
-                  ? (path) => handleWorkspaceDirectoryChange(path, true)
+              directoryPicker={
+                directoryPickerAvailable
+                  ? {
+                      scopeKey: workspaceContextKey,
+                      onOpen: (path, inNewWindow) => {
+                        if (inNewWindow) openDirectoryInNewWindow(path);
+                        else handleWorkspaceDirectoryChange(path, "picker");
+                      },
+                    }
                   : undefined
               }
-              onOpenRecentInNewWindow={recentDirectoriesAvailable ? openRecentInNewWindow : undefined}
+              onOpenRecentDirectory={
+                recentDirectoriesAvailable
+                  ? (path) => handleWorkspaceDirectoryChange(path, "recent")
+                  : undefined
+              }
+              onOpenRecentInNewWindow={recentDirectoriesAvailable ? openDirectoryInNewWindow : undefined}
               onWorkspaceChange={handleWorkspaceChange}
               onOpenMini={openMini}
               onOpenAi={togglePanelAndFocus}
@@ -1840,6 +1919,16 @@ export default function App() {
           />
 
           <UpdaterDialog />
+
+          {javaClassSource && (
+            <Suspense fallback={null}>
+              <JavaClassSourceDialog
+                source={javaClassSource}
+                onClose={() => setJavaClassSource(null)}
+                onRestoreFocus={() => editorRefs.current.get(activeId)?.focus()}
+              />
+            </Suspense>
+          )}
 
           <CloseDialogs
             tabs={tabs}

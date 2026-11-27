@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { currentWorkspaceEnv } from "@/modules/workspace";
 import type { Extension } from "@codemirror/state";
@@ -5,9 +6,10 @@ import type { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import type { TeraxLspClient } from "./client";
-import { detectBinary } from "./detect";
+import { detectBinary, redetectBinary } from "./detect";
+import { installedJdks, javaInitializationOptions } from "./jdk";
 import { getLspNavigator } from "./navigator";
-import { type LspPreset, serverForLanguage } from "./presets";
+import { JDTLS_PRESET_ID, type LspPreset, serverForLanguage } from "./presets";
 import { useLspRuntimeStore } from "./runtimeStore";
 import type { TauriLspTransport } from "./transport";
 import { fileUriToPath, pathToFileUri } from "./uri";
@@ -63,6 +65,7 @@ function recordCrash(key: string): void {
 export async function acquireDocExtension(
   path: string,
   langId: string,
+  projectRoot?: string | null,
 ): Promise<LspDocHandle | null> {
   if (currentWorkspaceEnv().kind !== "local") return null;
   const prefs = usePreferencesStore.getState();
@@ -73,14 +76,20 @@ export async function acquireDocExtension(
   );
   if (!preset) return null;
   if (prefs.lspActivation[preset.id] !== "enabled") return null;
-  if (!(await detectBinary(preset.command))) return null;
+  // Settings may have installed the server after this window cached a miss.
+  const binary =
+    (await detectBinary(preset.command)) ?? (await redetectBinary(preset.command));
+  if (!binary) return null;
 
-  // No project root means no session: a per-directory fallback multiplied
-  // servers per open file and burned gigabytes.
+  // Java uses the whole workspace. Script servers use it when there is no marker.
   const markers = preset.rootMarkers.length > 0 ? preset.rootMarkers : [".git"];
   const root = await invoke<string | null>("lsp_resolve_root", {
     path,
     markers,
+    ...(projectRoot &&
+      (preset.id === JDTLS_PRESET_ID
+        ? { projectRoot }
+        : { fallbackRoot: projectRoot })),
   }).catch(() => null);
   if (!root) return null;
   const key = `${preset.id}\u0000${root}`;
@@ -128,6 +137,10 @@ export async function acquireDocExtension(
         const target = fileUriToPath(extUri);
         if (target) getLspNavigator()?.openFile(target, line, column);
       },
+      onJavaSource:
+        preset.id === JDTLS_PRESET_ID
+          ? (source) => getLspNavigator()?.openJavaSource(source)
+          : undefined,
     }),
     mod.languageServerWithTransport({
       client: managed.client,
@@ -181,9 +194,10 @@ async function createSession(
   const store = useLspRuntimeStore.getState();
   store.upsertSession({ key, presetId: preset.id, root, status: "starting" });
 
-  const [{ TauriLspTransport }, { TeraxLspClient }] = await Promise.all([
+  const [{ TauriLspTransport }, { TeraxLspClient }, javaJdks] = await Promise.all([
     import("./transport"),
     import("./client"),
+    preset.id === JDTLS_PRESET_ID ? installedJdks().catch(() => []) : [],
   ]);
 
   if (TeraxLspClient.hostPid === null) {
@@ -204,23 +218,37 @@ async function createSession(
   } catch (e) {
     recordCrash(key);
     store.removeSession(key, preset.id);
-    toast.error(`${preset.name} language server failed to start`, {
+    toast.error(getCurrentText("{name} language server failed to start", { name: preset.name }), {
       description: String(e),
     });
     return null;
   }
 
   const rootUri = pathToFileUri(root);
-  const client = new TeraxLspClient({
-    transport,
-    rootUri,
-    workspaceFolders: [{ uri: rootUri, name: basename(root) }],
-    documentUri: rootUri,
-    languageId: "",
-    initializationOptions: preset.initializationOptions,
-    onClose: () => handleServerExit(key),
-    onError: (e) => console.error(`[lsp:${preset.id}]`, e),
-  });
+  const refs = new Map<string, number>();
+  const java = preset.id === JDTLS_PRESET_ID;
+  const markRunning = (): void => {
+    if (sessions.get(key)?.client !== client || !client.ready) return;
+    const runtime = useLspRuntimeStore.getState();
+    runtime.clearFailed(preset.id);
+    runtime.upsertSession({ key, presetId: preset.id, root, status: "running" });
+  };
+  const client = new TeraxLspClient(
+    {
+      transport,
+      rootUri,
+      workspaceFolders: [{ uri: rootUri, name: basename(root) }],
+      documentUri: rootUri,
+      languageId: "",
+      initializationOptions: java
+        ? javaInitializationOptions(javaJdks)
+        : preset.initializationOptions,
+      onClose: () => handleServerExit(key),
+      onError: (e) => console.error(`[lsp:${preset.id}]`, e),
+    },
+    refs,
+    java ? markRunning : undefined,
+  );
 
   const managed: Managed = {
     key,
@@ -228,7 +256,7 @@ async function createSession(
     root,
     client,
     transport,
-    refs: new Map(),
+    refs,
     idleTimer: null,
     closing: false,
     bornAt: Date.now(),
@@ -241,18 +269,7 @@ async function createSession(
     return null;
   }
 
-  void client.initializePromise.then(() => {
-    if (sessions.get(key) === managed) {
-      const runtime = useLspRuntimeStore.getState();
-      runtime.clearFailed(preset.id);
-      runtime.upsertSession({
-        key,
-        presetId: preset.id,
-        root,
-        status: "running",
-      });
-    }
-  });
+  if (!java) void client.initializePromise.then(markRunning);
 
   return managed;
 }
@@ -275,7 +292,7 @@ function handleServerExit(key: string): void {
       Array.from({ length: MAX_CRASHES }, () => Date.now()),
     );
     useLspRuntimeStore.getState().setFailed(managed.preset.id, info.reason);
-    toast.error(`${managed.preset.name} language server stopped`, {
+    toast.error(getCurrentText("{name} language server stopped", { name: managed.preset.name }), {
       description: info.reason,
     });
     return;
@@ -288,13 +305,13 @@ function handleServerExit(key: string): void {
         managed.preset.id,
         tail ? tail.slice(-300) : "The server kept crashing.",
       );
-    toast.error(`${managed.preset.name} language server keeps crashing`, {
-      description: tail ? tail.slice(-300) : "Giving up for this workspace.",
+    toast.error(getCurrentText("{name} language server keeps crashing", { name: managed.preset.name }), {
+      description: tail ? tail.slice(-300) : getCurrentText("Giving up for this workspace."),
     });
     return;
   }
   if (tail) {
-    toast.error(`${managed.preset.name} language server exited`, {
+    toast.error(getCurrentText("{name} language server exited", { name: managed.preset.name }), {
       description: tail.slice(-300),
     });
   }

@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import * as React from "react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
@@ -54,6 +55,7 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left"
   showCloseButton?: boolean
 }) {
+  const { tt } = useI18n();
   return (
     <SheetPortal>
       <SheetOverlay />
@@ -75,7 +77,7 @@ function SheetContent({
               size="icon-sm"
             >
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
-              <span className="sr-only">Close</span>
+              <span className="sr-only">{tt("Close")}</span>
             </Button>
           </SheetPrimitive.Close>
         )}

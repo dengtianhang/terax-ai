@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileUriToPath, pathToFileUri } from "./uri";
+import { fileUriToPath, matchingDocumentUri, pathToFileUri } from "./uri";
 
 describe("pathToFileUri", () => {
   it("encodes a unix path", () => {
@@ -20,6 +20,12 @@ describe("pathToFileUri", () => {
   it("percent-encodes special characters but not colon or plus", () => {
     expect(pathToFileUri("/a b/c#d/e%f/g+h.ts")).toBe(
       "file:///a%20b/c%23d/e%25f/g+h.ts",
+    );
+  });
+
+  it("puts the server name in the authority of a Windows network path", () => {
+    expect(pathToFileUri("//server/share/a b.py")).toBe(
+      "file://server/share/a%20b.py",
     );
   });
 });
@@ -47,4 +53,11 @@ describe("fileUriToPath", () => {
     );
     expect(fileUriToPath("file:///C:/project/%ZZ.ts")).toBeNull();
   });
+});
+
+it("matches diagnostics for a Windows document when Pyright normalizes its URI", () => {
+  const opened = "file:///E:/workspace/a%20b.py";
+  const documents = new Map([[opened, 1], ["file:///E:/other/a%20b.py", 1]]);
+  expect(matchingDocumentUri("file:///e%3A/workspace/a%20b.py", documents)).toBe(opened);
+  expect(matchingDocumentUri("file:///e%3A/workspace/A%20b.py", documents)).toBeUndefined();
 });

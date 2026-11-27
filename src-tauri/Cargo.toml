@@ -70,11 +70,14 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 bytes = "1"
+flate2 = "1"
 futures-util = "0.3"
-tokio = { version = "1", default-features = false, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 sha2 = "0.10"
+tar = "0.4"
+tokio = { version = "1", default-features = false, features = ["fs", "io-util", "macros", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
 which = "8.0.4"
+rfd = "0.15.4"
 
 [dev-dependencies]
 proptest = "1"
@@ -106,6 +109,7 @@ keyring = { version = "3.6", default-features = false, features = [
 	"windows-native",
 ] }
 window-vibrancy = "0.6"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 # The OS-level proxy setting (registry) is read by reqwest only with this
 # feature, and the previous reqwest honoured it unconditionally on Windows.
 reqwest = { version = "0.13", default-features = false, features = ["system-proxy"] }

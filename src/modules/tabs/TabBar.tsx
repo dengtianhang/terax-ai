@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu,
@@ -129,6 +130,7 @@ export function TabBar({
   onOverrideLanguage,
   compact,
 }: Props) {
+  const { tt } = useI18n();
   const frameRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -266,7 +268,7 @@ export function TabBar({
             variant="ghost"
             size="icon-sm"
             className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
-            aria-label="Scroll tabs left"
+            aria-label={tt("Scroll tabs left")}
             disabled={!canScrollLeft}
             onPointerDown={stopPropagation}
             onPointerUp={stopPropagation}
@@ -473,9 +475,9 @@ export function TabBar({
                               className="size-3.5 shrink-0 object-contain"
                             />
                             <div className="flex flex-1 flex-col">
-                              <span>Auto Detect</span>
+                              <span>{tt("Auto Detect")}</span>
                               <span className="text-[10px] text-muted-foreground italic">
-                                Mode: {resolveDisplayName(t.title)}
+                                {tt("Mode:")} {resolveDisplayName(t.title)}
                               </span>
                             </div>
                             {!(t as EditorTab).overrideLanguage && (
@@ -493,8 +495,8 @@ export function TabBar({
                             className="w-full px-2.5 py-1.5 text-left text-xs text-primary/60 hover:text-primary rounded-lg transition-colors hover:bg-accent"
                           >
                             {showAllLanguages
-                              ? "↑ Fewer languages"
-                              : "↓ All languages"}
+                              ? tt("↑ Fewer languages")
+                              : tt("↓ All languages")}
                           </DropdownMenuItem>
                           <DropdownMenuSeparator className="my-1 border-t border-border/30" />
                           {(showAllLanguages
@@ -537,14 +539,14 @@ export function TabBar({
                     </span>
                     {t.kind === "editor" && t.dirty ? (
                       <span
-                        aria-label="Unsaved changes"
+                        aria-label={tt("Unsaved changes")}
                         className="size-1.5 shrink-0 rounded-full bg-foreground/70"
                       />
                     ) : null}
                   </span>
                   <span
                       role="button"
-                      aria-label="Close tab"
+                      aria-label={tt("Close tab")}
                       data-no-drag
                       onPointerDown={(e) => {
                         e.preventDefault();
@@ -599,10 +601,10 @@ export function TabBar({
                     {menu && (
                       <>
                         <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-name", menu, t); }}>
-                          Copy File Name
+                          {tt("Copy File Name")}
                         </ContextMenuItem>
                         <ContextMenuItem disabled={!!environmentReason} onSelect={() => { void runFileAction("copy-path", menu, t); }}>
-                          Copy File Path
+                          {tt("Copy File Path")}
                         </ContextMenuItem>
                         {environmentReason && <p className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{environmentReason}</p>}
                         <ContextMenuItem disabled={!!revealReason} onSelect={() => { void runFileAction("reveal", menu, t); }}>
@@ -623,7 +625,7 @@ export function TabBar({
                             size={13}
                             strokeWidth={1.75}
                           />
-                          <span className="flex-1">Rename</span>
+                          <span className="flex-1">{tt("Rename")}</span>
                         </ContextMenuItem>
                         <ContextMenuSeparator />
                         <ContextMenuItem
@@ -635,7 +637,7 @@ export function TabBar({
                             size={13}
                             strokeWidth={1.75}
                           />
-                          <span className="flex-1">Close</span>
+                          <span className="flex-1">{tt("Close")}</span>
                         </ContextMenuItem>
                       </>
                     )}
@@ -649,7 +651,7 @@ export function TabBar({
                         size={13}
                         strokeWidth={1.75}
                       />
-                      <span className="flex-1">Close tabs to the left</span>
+                      <span className="flex-1">{tt("Close tabs to the left")}</span>
                     </ContextMenuItem>
                     <ContextMenuItem
                       className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
@@ -661,7 +663,7 @@ export function TabBar({
                         size={13}
                         strokeWidth={1.75}
                       />
-                      <span className="flex-1">Close tabs to the right</span>
+                      <span className="flex-1">{tt("Close tabs to the right")}</span>
                     </ContextMenuItem>
                     <ContextMenuItem
                       className="gap-2 rounded-xl px-2.5 py-1.5 text-[13px]"
@@ -673,7 +675,7 @@ export function TabBar({
                         size={13}
                         strokeWidth={1.75}
                       />
-                      <span className="flex-1">Close other tabs</span>
+                      <span className="flex-1">{tt("Close other tabs")}</span>
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>
@@ -697,7 +699,7 @@ export function TabBar({
             variant="ghost"
             size="icon-sm"
             className="shrink-0 rounded-md text-muted-foreground disabled:pointer-events-auto"
-            aria-label="Scroll tabs right"
+            aria-label={tt("Scroll tabs right")}
             disabled={!canScrollRight}
             onPointerDown={stopPropagation}
             onPointerUp={stopPropagation}
@@ -869,6 +871,7 @@ function TabRenameInput({
   onCommit: (value: string) => void;
   onCancel: () => void;
 }) {
+  const { tt } = useI18n();
   const ref = useRef<HTMLInputElement>(null);
   // Guards against a trailing blur re-resolving an edit that Enter/Escape
   // already finished (Escape must never commit).
@@ -902,7 +905,7 @@ function TabRenameInput({
     <input
       ref={ref}
       defaultValue={initial}
-      aria-label="Rename tab"
+      aria-label={tt("Rename tab")}
       className={cn(
         "w-28 min-w-0 rounded-sm bg-background px-1 text-xs text-foreground",
         "outline-none ring-1 ring-border focus:ring-ring",

@@ -18,6 +18,13 @@ import {
   redetectBinary,
   useLspRuntimeStore,
 } from "@/modules/lsp";
+import { JdkDownloadDialog } from "@/modules/lsp/components/JdkDownloadDialog";
+import { LspInstallDialog } from "@/modules/lsp/components/LspInstallDialog";
+import { JDTLS_PRESET_ID } from "@/modules/lsp/lib/presets";
+import {
+  type JavaRuntimeVersion,
+  useJavaRuntime,
+} from "@/modules/lsp/lib/useJavaRuntime";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   type LspCustomServer,
@@ -27,7 +34,6 @@ import {
 import { Delete02Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useId, useState } from "react";
-import { LspInstallDialog } from "./LspInstallDialog";
 import { resolveLspSwitchState } from "./lspSwitchState";
 import { SettingRow } from "./SettingRow";
 
@@ -36,6 +42,10 @@ export function LspServersGroup() {
   const activation = usePreferencesStore((s) => s.lspActivation);
   const customServers = usePreferencesStore((s) => s.lspCustomServers);
   const [installTarget, setInstallTarget] = useState<LspPreset | null>(null);
+  const [showJdks, setShowJdks] = useState(false);
+  const { javaVersion, refreshJavaVersion } = useJavaRuntime(
+    !showJdks && installTarget?.id !== JDTLS_PRESET_ID,
+  );
   const servers = allServers(customServers);
 
   return (
@@ -52,13 +62,25 @@ export function LspServersGroup() {
           custom={customServers.some((c) => c.id === server.id)}
           customServers={customServers}
           onInstall={() => setInstallTarget(server)}
+          java={
+            server.id === JDTLS_PRESET_ID
+              ? {
+                  version: javaVersion,
+                  refresh: refreshJavaVersion,
+                  manageJdks: () => setShowJdks(true),
+                }
+              : undefined
+          }
         />
       ))}
-      <LspInstallDialog
-        key={installTarget?.id ?? "closed"}
-        server={installTarget}
-        onClose={() => setInstallTarget(null)}
-      />
+      {installTarget ? (
+        <LspInstallDialog
+          key={installTarget.id}
+          server={installTarget}
+          onClose={() => setInstallTarget(null)}
+        />
+      ) : null}
+      {showJdks ? <JdkDownloadDialog onClose={() => setShowJdks(false)} /> : null}
     </div>
   );
 }
@@ -69,14 +91,20 @@ function ServerRow({
   custom,
   customServers,
   onInstall,
+  java,
 }: {
   server: LspPreset;
   enabled: boolean;
   custom: boolean;
   customServers: LspCustomServer[];
   onInstall: () => void;
+  java?: {
+    version: JavaRuntimeVersion;
+    refresh: () => Promise<void>;
+    manageJdks: () => void;
+  };
 }) {
-  const { tt } = useI18n();
+  const { t, tt } = useI18n();
   const detected = useLspRuntimeStore((s) => s.detected[server.command]);
 
   useEffect(() => {
@@ -86,11 +114,29 @@ function ServerRow({
   const langs = Object.keys(server.languages).join(", ");
   const status =
     detected === undefined
-      ? "checking..."
+      ? tt("Checking...")
       : detected
         ? detected
-        : "not found on PATH";
+        : tt("not found on PATH");
   const switchState = resolveLspSwitchState(enabled, detected);
+  let description = `${server.command} (${langs}) - ${status}`;
+  if (java) {
+    const runtimeStatus =
+      java.version === undefined
+        ? t("lsp.checkingJavaRuntime")
+        : java.version === "unknown"
+          ? t("lsp.javaRuntimeCheckFailed")
+          : java.version === null
+            ? t("lsp.javaRuntimeMissing")
+            : t("lsp.javaRuntimeDetected", { version: java.version });
+    const serverStatus =
+      detected === undefined
+        ? t("lsp.jdtlsChecking")
+        : detected
+          ? t("lsp.jdtlsDetected", { path: detected })
+          : t("lsp.jdtlsNotDetected");
+    description = `${runtimeStatus} · ${serverStatus}`;
+  }
 
   return (
     <SettingRow
@@ -102,13 +148,21 @@ function ServerRow({
           ) : null}
         </span>
       }
-      description={`${server.command} (${langs}) - ${status}`}
+      description={description}
     >
       <div className="flex items-center gap-1.5">
+        {java ? (
+          <Button size="xs" variant="outline" onClick={java.manageJdks}>
+            {t(java.version === null ? "lsp.jdkDownload" : "lsp.jdkVersion")}
+          </Button>
+        ) : null}
         <button
           type="button"
           className="cursor-pointer rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => void redetectBinary(server.command)}
+          onClick={() => {
+            void redetectBinary(server.command);
+            void java?.refresh();
+          }}
           title={tt("Detect again")}
         >
           <HugeiconsIcon icon={Refresh01Icon} size={12} strokeWidth={1.75} />
@@ -131,7 +185,12 @@ function ServerRow({
         <Switch
           checked={switchState.checked}
           disabled={switchState.checking}
-          aria-label={`${switchState.checked ? "Disable" : "Enable"} ${server.name} language server`}
+          aria-label={tt(
+            switchState.checked
+              ? "Disable {name} language server"
+              : "Enable {name} language server",
+            { name: server.name },
+          )}
           onCheckedChange={(checked) => {
             if (!checked) {
               void setLspActivation(server.id, "dismissed");
@@ -243,7 +302,7 @@ function AddCustomServerDialog({
         </div>
         <DialogFooter>
           <Button size="sm" disabled={!valid} onClick={save}>
-            Add server
+            {tt("Add server")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -11,8 +11,10 @@ export function detectBinary(command: string): Promise<string | null> {
     p = invoke<string | null>("lsp_detect", { command })
       .catch(() => null)
       .then((path) => {
-        pending.delete(command);
-        useLspRuntimeStore.getState().setDetected(command, path);
+        if (pending.get(command) === p) {
+          pending.delete(command);
+          useLspRuntimeStore.getState().setDetected(command, path);
+        }
         return path;
       });
     pending.set(command, p);

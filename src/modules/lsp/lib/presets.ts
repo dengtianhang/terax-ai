@@ -1,4 +1,9 @@
+import type { MessageKey } from "@/lib/i18n/messages";
 import type { LspCustomServer } from "@/modules/settings/store";
+
+export const PYRIGHT_PRESET_ID = "pyright";
+export const JDTLS_PRESET_ID = "jdtls";
+export const BASH_PRESET_ID = "bash-ls";
 
 export type LspPreset = {
   id: string;
@@ -12,7 +17,15 @@ export type LspPreset = {
   env?: Record<string, string>;
   maxMemoryMb?: number;
   /** Absent for user-defined servers. */
-  install?: { command: string; docsUrl: string };
+  install?: {
+    command?: string;
+    docsUrl: string;
+    managed?: {
+      name: string;
+      ipc: "lsp_install_pyright" | "lsp_install_jdtls" | "lsp_install_bash";
+      description: MessageKey;
+    };
+  };
 };
 
 export const LSP_PRESETS: LspPreset[] = [
@@ -62,7 +75,7 @@ export const LSP_PRESETS: LspPreset[] = [
     },
   },
   {
-    id: "pyright",
+    id: PYRIGHT_PRESET_ID,
     name: "Python",
     command: "pyright-langserver",
     args: ["--stdio"],
@@ -71,6 +84,11 @@ export const LSP_PRESETS: LspPreset[] = [
     install: {
       command: "npm install -g pyright",
       docsUrl: "https://microsoft.github.io/pyright/#/installation",
+      managed: {
+        name: "Pyright",
+        ipc: "lsp_install_pyright",
+        description: "lsp.installPyrightDescription",
+      },
     },
   },
   {
@@ -89,6 +107,26 @@ export const LSP_PRESETS: LspPreset[] = [
     install: {
       command: "pip install ruff",
       docsUrl: "https://docs.astral.sh/ruff/editors/",
+    },
+  },
+  {
+    id: JDTLS_PRESET_ID,
+    name: "Java",
+    command: "jdtls",
+    args: [],
+    languages: { java: "java" },
+    rootMarkers: [
+      "pom.xml", "settings.gradle", "settings.gradle.kts",
+      "build.gradle", "build.gradle.kts", ".project", ".git",
+    ],
+    maxMemoryMb: 2048,
+    install: {
+      docsUrl: "https://github.com/eclipse-jdtls/eclipse.jdt.ls/blob/v1.61.0/README.md#requirements",
+      managed: {
+        name: "JDT LS",
+        ipc: "lsp_install_jdtls",
+        description: "lsp.installJdtlsDescription",
+      },
     },
   },
   {
@@ -181,7 +219,7 @@ export const LSP_PRESETS: LspPreset[] = [
     },
   },
   {
-    id: "bash-ls",
+    id: BASH_PRESET_ID,
     name: "Shell",
     command: "bash-language-server",
     args: ["start"],
@@ -190,6 +228,11 @@ export const LSP_PRESETS: LspPreset[] = [
     install: {
       command: "npm install -g bash-language-server",
       docsUrl: "https://github.com/bash-lsp/bash-language-server",
+      managed: {
+        name: "Bash Language Server",
+        ipc: "lsp_install_bash",
+        description: "lsp.installBashDescription",
+      },
     },
   },
   {

@@ -1,12 +1,13 @@
 export function pathToFileUri(path: string): string {
   let p = path.replace(/\\/g, "/");
   if (!p.startsWith("/")) p = `/${p}`;
-  return `file://${p
+  const encoded = p
     .split("/")
     .map((seg) =>
       encodeURIComponent(seg).replace(/%3A/g, ":").replace(/%2B/g, "+"),
     )
-    .join("/")}`;
+    .join("/");
+  return p.startsWith("//") ? `file:${encoded}` : `file://${encoded}`;
 }
 
 export function fileUriToPath(uri: string): string | null {
@@ -32,4 +33,21 @@ export function filePathKey(path: string): string {
       .replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
   }
   return path;
+}
+
+export function fileUriPathKey(uri: string): string | undefined {
+  const path = fileUriToPath(uri);
+  return path === null ? undefined : filePathKey(path);
+}
+
+export function matchingDocumentUri(
+  uri: string,
+  documents: ReadonlyMap<string, number>,
+): string | undefined {
+  if (documents.has(uri)) return uri;
+  const path = fileUriPathKey(uri);
+  if (path === undefined) return undefined;
+  for (const candidate of documents.keys()) {
+    if (fileUriPathKey(candidate) === path) return candidate;
+  }
 }

@@ -432,7 +432,7 @@ function SpaceRow({
         <button
           type="button"
           data-no-drag
-          aria-label={expanded ? "Collapse" : "Expand"}
+          aria-label={expanded ? tt("Collapse") : tt("Expand")}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
@@ -469,14 +469,14 @@ function SpaceRow({
             >
               <RowAction
                 icon={PencilEdit02Icon}
-                label="Rename space"
+                label={tt("Rename space")}
                 onClick={onStartRename}
               />
-              <RowAction icon={PlusSignIcon} label="New tab" onClick={onNewTab} />
+              <RowAction icon={PlusSignIcon} label={tt("New tab")} onClick={onNewTab} />
               {canDelete && (
                 <RowAction
                   icon={Delete02Icon}
-                  label="Delete space"
+                  label={tt("Delete space")}
                   destructive
                   onClick={onDelete}
                 />
@@ -503,7 +503,7 @@ function SpaceRow({
           ))}
           {tabs.length === 0 && (
             <span className="px-2 py-1 text-[10.5px] text-muted-foreground/50">
-              {draggingTabFromOther ? "Drop to move here" : "No tabs"}
+              {draggingTabFromOther ? tt("Drop to move here") : tt("No tabs")}
             </span>
           )}
         </div>

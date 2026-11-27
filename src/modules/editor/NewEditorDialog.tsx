@@ -88,11 +88,10 @@ export function NewEditorDialog({
         <DialogHeader>
           <DialogTitle className="flex gap-1.75">
             <HugeiconsIcon icon={File02Icon} size={16} strokeWidth={1.75} />
-            New file
+            {tt("New file")}
           </DialogTitle>
           <DialogDescription>
-            Filename (relative to workspace root). The extension determines the
-            language mode.
+            {tt("Filename (relative to workspace root). The extension determines the language mode.")}
           </DialogDescription>
         </DialogHeader>
         <Input

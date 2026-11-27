@@ -171,7 +171,7 @@ describe("source-control panel callback wiring (SSR, not mounted UI)", () => {
     const { opened } = render([repository("/b"), repository("/c")].slice(0, count), false);
     expect(captured.summary?.repo?.repoRoot ?? null).toBe(count ? "/b" : null);
     expect(captured.summary?.hasRepo).toBe(count > 0);
-    const graph = captured.buttons.find((button) => text(button.children) === "Commit Graph");
+    const graph = captured.buttons.find((button) => text(button.children) === "提交图");
     expect(graph?.disabled).toBe(count === 0);
     graph?.onClick?.();
     expect(opened.mock.calls).toEqual(count ? [["/b"]] : []);

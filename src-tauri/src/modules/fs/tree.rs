@@ -126,6 +126,21 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     )
 }
 
+#[tauri::command]
+pub async fn fs_pick_directory(
+    window: tauri::Window,
+    title: String,
+) -> Result<Option<String>, String> {
+    blocking(move || {
+        Ok(rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title(title)
+            .pick_folder()
+            .map(super::to_canon))
+    })
+    .await
+}
+
 /// Lists immediate children of `path`. Dirs first, then files, each sorted
 /// with `natural_cmp` (numeric-aware, case-insensitive). Dot-prefixed entries
 /// (files and dirs) are hidden unless `show_hidden` is set. `git_decorations`

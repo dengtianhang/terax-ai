@@ -158,3 +158,60 @@ describe("useTabCloseGuards left close", () => {
     act(() => host.unmount());
   });
 });
+
+describe("opening another directory", () => {
+  it.each(["cancel", "confirm", "dirty", "stale", "new process"])(
+    "protects the workspace when the user chooses %s",
+    async (action) => {
+      usePreferencesStore.setState({ confirmCloseRunningTerminal: true });
+      terminalApi.leafIds.mockReturnValue([10]);
+      terminalApi.leafHasForegroundProcess.mockResolvedValue(true);
+      const onOpen = vi.fn();
+      const onDirty = vi.fn();
+      const isCurrent = vi.fn(() => true);
+      const tabs = [terminal(1, "a")];
+      const host = mountHook(useTabCloseGuards);
+      act(() => host.render({
+        tabs,
+        activeId: 1,
+        disposeTab: vi.fn(),
+        disposeDeletedTabs: vi.fn(),
+        disposeTabs: vi.fn(),
+      }));
+      await act(async () => {
+        await host.value().requestCloseMany({
+          kind: "directory",
+          getTabs: () => tabs,
+          isCurrent,
+          onOpen,
+          onDirty,
+        });
+      });
+      expect(host.value().pendingCloseMany).toMatchObject({
+        kind: "directory",
+        busyLeafIds: [10],
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+
+      if (action === "dirty") tabs.push(editor(2, "a", true));
+      if (action === "stale") isCurrent.mockReturnValue(false);
+      if (action === "new process") terminalApi.leafIds.mockReturnValue([10, 11]);
+
+      await act(async () => {
+        if (action === "cancel") host.value().cancelCloseMany();
+        else await host.value().confirmCloseMany();
+      });
+      expect(onOpen).toHaveBeenCalledTimes(action === "confirm" ? 1 : 0);
+      expect(onDirty).toHaveBeenCalledTimes(action === "dirty" ? 1 : 0);
+      if (action === "new process") {
+        expect(host.value().pendingCloseMany).toMatchObject({
+          kind: "directory",
+          busyLeafIds: [10, 11],
+        });
+      } else {
+        expect(host.value().pendingCloseMany).toBeNull();
+      }
+      act(() => host.unmount());
+    },
+  );
+});

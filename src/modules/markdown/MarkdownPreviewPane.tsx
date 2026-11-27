@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { MarkdownCodeBlock, markdownCodeText } from "@/components/ai-elements/markdown-code";
 import "katex/dist/katex.min.css";
 import { cn } from "@/lib/utils";
@@ -342,6 +343,7 @@ export function MarkdownPreviewPane({
   showSplit = false,
   onScrollElement,
 }: Props) {
+  const { tt } = useI18n();
   const [diskStatus, setStatus] = useState<Status>({ kind: "loading" });
   const connected = buffer !== undefined;
   const status: Status = buffer
@@ -483,7 +485,7 @@ export function MarkdownPreviewPane({
       {imageDiagnosticsOpen && imageDiagnostics.length > 0 && (
         <details className="absolute right-3 top-12 z-10 max-w-[min(620px,calc(100%-1.5rem))] rounded-md border border-border bg-background/95 p-2 text-[11px] shadow-md">
           <summary className="cursor-pointer text-foreground">
-            Markdown image diagnostics ({imageDiagnostics.length})
+            {tt("Markdown image diagnostics (")}{imageDiagnostics.length})
           </summary>
           <button
             type="button"
@@ -494,7 +496,7 @@ export function MarkdownPreviewPane({
               )
             }
           >
-            Copy diagnostics
+            {tt("Copy diagnostics")}
           </button>
           <div className="mt-2 max-h-56 space-y-2 overflow-auto">
             {imageDiagnostics.map((item, index) => (
@@ -511,21 +513,24 @@ export function MarkdownPreviewPane({
       <div ref={onScrollElement} className="flex-1 overflow-auto" data-markdown-preview-scroll>
         <div className="px-8 py-6">
           {status.kind === "loading" && (
-            <p className="text-[12px] text-muted-foreground">Loading…</p>
+            <p className="text-[12px] text-muted-foreground">{tt("Loading…")}</p>
           )}
           {status.kind === "error" && (
             <p className="text-[12px] text-destructive">
-              Failed to read file: {status.message}
+              {tt("Failed to read file:")} {status.message}
             </p>
           )}
           {status.kind === "binary" && (
             <p className="text-[12px] text-muted-foreground">
-              Binary file — cannot render as markdown.
+              {tt("Binary file — cannot render as markdown.")}
             </p>
           )}
           {status.kind === "toolarge" && (
             <p className="text-[12px] text-muted-foreground">
-              File is {status.size} bytes; limit {status.limit}.
+              {tt("File is {size} bytes; limit {limit}.", {
+                size: status.size,
+                limit: status.limit,
+              })}
             </p>
           )}
           {status.kind === "ready" && renderedBlocks.map((block, index) => (

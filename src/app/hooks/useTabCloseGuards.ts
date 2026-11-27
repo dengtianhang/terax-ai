@@ -2,6 +2,7 @@ import {
   type CloseManyHazards,
   type CloseManyKind,
   type CloseManyPending,
+  type CloseManyTarget,
   deletedPathTabs,
   evaluateCloseHazards,
   hasCloseManyHazards,
@@ -82,29 +83,6 @@ export function useTabCloseGuards({
     [tabs, disposeTab],
   );
 
-  const captureCloseMany = useCallback((closeIds: number[]) => {
-    const close = new Set(closeIds);
-    const affected = tabsRef.current.filter((tab) => close.has(tab.id));
-    return {
-      dirtyIds: affected
-        .filter((tab) => tab.kind === "editor" && tab.dirty)
-        .map((tab) => tab.id),
-      leafIds: affected
-        .filter((tab) => tab.kind === "terminal")
-        .flatMap((tab) => leafIds(tab.paneTree)),
-    };
-  }, []);
-
-  const evaluateCloseMany = useCallback(
-    (closeIds: number[]): Promise<CloseManyHazards> =>
-      evaluateCloseHazards(
-        () => captureCloseMany(closeIds),
-        leafHasForegroundProcess,
-        confirmRunningTerminal(),
-      ),
-    [captureCloseMany],
-  );
-
   const planCloseMany = useCallback(
     (kind: CloseManyKind, anchorId: number) =>
       kind === "left"
@@ -115,33 +93,71 @@ export function useTabCloseGuards({
     [],
   );
 
-  const withCurrentActive = useCallback(
-    (plan: CloseTabsPlan): CloseTabsPlan => ({
-      closeIds: plan.closeIds,
-      nextActiveId: activeIdRef.current,
-    }),
-    [],
+  const requestCloseMany = useCallback(
+    async (target: CloseManyTarget, acknowledged?: CloseManyHazards) => {
+      const requestId = ++closeManyRequestRef.current;
+      setCloseManyConfirming(acknowledged !== undefined);
+      const closeIds = new Set(
+        target.kind === "directory" ? [] : target.plan.closeIds,
+      );
+      const hazards = await evaluateCloseHazards(
+        () => {
+          const affected = target.kind === "directory"
+            ? target.getTabs()
+            : tabsRef.current.filter((tab) => closeIds.has(tab.id));
+          return {
+            dirtyIds: affected
+              .filter((tab) => tab.kind === "editor" && tab.dirty)
+              .map((tab) => tab.id),
+            leafIds: affected
+              .filter((tab) => tab.kind === "terminal")
+              .flatMap((tab) => leafIds(tab.paneTree)),
+          };
+        },
+        leafHasForegroundProcess,
+        confirmRunningTerminal(),
+      );
+      if (requestId !== closeManyRequestRef.current) return;
+      setCloseManyConfirming(false);
+      if (target.kind === "directory") {
+        if (!target.isCurrent()) {
+          setPendingCloseMany(null);
+          return;
+        }
+        if (hazards.dirtyIds.length > 0) {
+          setPendingCloseMany(null);
+          target.onDirty();
+          return;
+        }
+      }
+      const needsConfirmation = acknowledged
+        ? hasNewCloseManyHazards(acknowledged, hazards)
+        : hasCloseManyHazards(hazards);
+      if (needsConfirmation) {
+        setPendingCloseMany({ ...target, ...hazards });
+        return;
+      }
+      setPendingCloseMany(null);
+      if (target.kind === "directory") {
+        target.onOpen();
+      } else {
+        disposeTabs(target.anchorId, {
+          closeIds: target.plan.closeIds,
+          nextActiveId: activeIdRef.current,
+        });
+      }
+    },
+    [disposeTabs],
   );
 
   const handleCloseMany = useCallback(
-    async (kind: CloseManyKind, anchorId: number) => {
+    (kind: CloseManyKind, anchorId: number) => {
       const plan = planCloseMany(kind, anchorId);
-      if (plan.closeIds.length === 0) return;
-      const requestId = ++closeManyRequestRef.current;
-      const hazards = await evaluateCloseMany(plan.closeIds);
-      if (requestId !== closeManyRequestRef.current) return;
-      if (hasCloseManyHazards(hazards)) {
-        setPendingCloseMany({
-          kind,
-          anchorId,
-          plan,
-          ...hazards,
-        });
-        return;
+      if (plan.closeIds.length > 0) {
+        void requestCloseMany({ kind, anchorId, plan });
       }
-      disposeTabs(anchorId, withCurrentActive(plan));
     },
-    [disposeTabs, evaluateCloseMany, planCloseMany, withCurrentActive],
+    [planCloseMany, requestCloseMany],
   );
 
   const handleCloseTabsToLeft = useCallback(
@@ -166,23 +182,10 @@ export function useTabCloseGuards({
   );
 
   const confirmCloseMany = useCallback(async () => {
-    if (pendingCloseMany === null) return;
-    const requestId = ++closeManyRequestRef.current;
-    setCloseManyConfirming(true);
-    const hazards = await evaluateCloseMany(pendingCloseMany.plan.closeIds);
-    if (requestId !== closeManyRequestRef.current) return;
-    if (hasNewCloseManyHazards(pendingCloseMany, hazards)) {
-      setPendingCloseMany({ ...pendingCloseMany, ...hazards });
-      setCloseManyConfirming(false);
-      return;
+    if (pendingCloseMany) {
+      await requestCloseMany(pendingCloseMany, pendingCloseMany);
     }
-    disposeTabs(
-      pendingCloseMany.anchorId,
-      withCurrentActive(pendingCloseMany.plan),
-    );
-    setPendingCloseMany(null);
-    setCloseManyConfirming(false);
-  }, [pendingCloseMany, disposeTabs, evaluateCloseMany, withCurrentActive]);
+  }, [pendingCloseMany, requestCloseMany]);
 
   const cancelCloseMany = useCallback(() => {
     closeManyRequestRef.current += 1;
@@ -244,6 +247,7 @@ export function useTabCloseGuards({
     handleCloseTabsToLeft,
     handleCloseTabsToRight,
     handleCloseOtherTabs,
+    requestCloseMany,
     confirmClose,
     cancelClose,
     confirmTerminalClose,

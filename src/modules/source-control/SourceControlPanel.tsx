@@ -234,6 +234,7 @@ function BranchDropdown({
   onRefresh: () => void;
   isCurrent?: () => boolean;
 }) {
+  const { tt } = useI18n();
   const [open, setOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranchEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -332,7 +333,7 @@ function BranchDropdown({
         {displayRepoRoot ? (
           <>
             <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
-              Repository
+              {tt("Repository")}
             </DropdownMenuLabel>
             <div
               className="truncate px-2 pb-1.5 text-[11px] text-muted-foreground"
@@ -348,7 +349,7 @@ function BranchDropdown({
                 }}
                 className="cursor-pointer text-[12px]"
               >
-                Follow Active Context
+                {tt("Follow Active Context")}
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuSeparator />
@@ -357,7 +358,7 @@ function BranchDropdown({
         {loading ? (
           <div className="flex items-center gap-2 px-3 py-3 text-[11px] text-muted-foreground">
             <Spinner className="size-3" />
-            Loading branches…
+            {tt("Loading branches…")}
           </div>
         ) : error ? (
           <div className="px-3 py-3 text-[11px] leading-snug text-destructive">
@@ -368,7 +369,7 @@ function BranchDropdown({
             {localBranches.length > 0 && (
               <>
                 <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
-                  Local Branches
+                  {tt("Local Branches")}
                 </DropdownMenuLabel>
                 <DropdownMenuGroup>
                   {localBranches.map((b) => (
@@ -397,7 +398,7 @@ function BranchDropdown({
               <>
                 {localBranches.length > 0 && <DropdownMenuSeparator />}
                 <DropdownMenuLabel className="text-[10.5px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/85">
-                  Worktrees
+                  {tt("Worktrees")}
                 </DropdownMenuLabel>
                 <DropdownMenuGroup>
                   {worktrees.map((b) => (
@@ -431,7 +432,7 @@ function BranchDropdown({
             )}
             {branches.length === 0 && (
               <div className="px-3 py-3 text-[11px] text-muted-foreground">
-                No branches found.
+                {tt("No branches found.")}
               </div>
             )}
           </>
@@ -450,13 +451,14 @@ function RepositoryOverview({
   selectedRoot: string | null;
   onSelect: (repoRoot: string) => void;
 }) {
+  const { tt } = useI18n();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const showDetails = shouldShowRepositoryDetail(repositories.length, expanded);
   if (repositories.length < 2) return null;
   return (
-    <section className="border-b border-border/60 px-3 py-2" aria-label="Repositories">
+    <section className="border-b border-border/60 px-3 py-2" aria-label={tt("Repositories")}>
       <div className="mb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-        Repositories ({repositories.length})
+        {tt("Repositories ({count})", { count: repositories.length })}
       </div>
       <div className="space-y-1">
         {repositories.map(({ repo, status }) => {
@@ -480,7 +482,7 @@ function RepositoryOverview({
                   {basename(repo.repoRoot)}
                 </span>
                 <span className="text-muted-foreground">
-                  {status.isDetached ? "detached" : status.branch}
+                  {status.isDetached ? tt("detached") : status.branch}
                 </span>
                 <span className="tabular-nums text-muted-foreground">
                   {status.changedFiles.length}
@@ -492,7 +494,7 @@ function RepositoryOverview({
                   <div>
                     {status.ahead > 0 ? `↑${status.ahead} ` : ""}
                     {status.behind > 0 ? `↓${status.behind}` : ""}
-                    {!status.ahead && !status.behind ? "Up to date" : ""}
+                    {!status.ahead && !status.behind ? tt("Up to date") : ""}
                   </div>
                 </div>
               )}
@@ -590,7 +592,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
   selectedSnapshot: GitRepositorySnapshot | undefined;
   onSelectRepository: (repoRoot: string) => void;
 }) {
-  const { t } = useI18n();
+  const { tt, t } = useI18n();
   const repositorySnapshots = sourceControl.repositories;
   const effectiveSelectedRoot = selectedSnapshot?.repo.repoRoot ?? null;
   const scm = useSourceControlPanel(open, panelSourceControl, onOpenDiff, commitDraft);
@@ -641,9 +643,9 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
         ? "Enter a commit message to enable commit."
         : null;
   const commitHint = canCommit
-    ? `Commit with ${commitShortcut}.`
-    : (commitDisabledReason ?? `Commit with ${commitShortcut}.`);
-  const pushHint = scm.pushHint ?? "Push is unavailable right now.";
+    ? tt("Commit with {shortcut}.", { shortcut: commitShortcut })
+    : (commitDisabledReason ?? tt("Commit with {shortcut}.", { shortcut: commitShortcut }));
+  const pushHint = tt(scm.pushHint ?? "Push is unavailable right now.");
   const pushDisabledReason = fixedTargetPending
     ? "Wait for the selected repository to finish loading."
     : scm.actionBusy
@@ -939,13 +941,13 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
             ) : null}
             {scm.status?.isDetached ? (
               <span className="rounded bg-muted/55 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-                detached
+                {tt("detached")}
               </span>
             ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <IconActionButton
-              label={fetchBusy ? "Fetching…" : "Fetch from remote"}
+              label={fetchBusy ? tt("Fetching…") : tt("Fetch from remote")}
               disabled={!canFetch}
               onClick={handleFetch}
               side="bottom"
@@ -963,14 +965,14 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
             <IconActionButton
               label={
                 pullBusy
-                  ? "Pulling…"
+                  ? tt("Pulling…")
                   : isDiverged
-                    ? "Branch diverged — resolve in terminal"
+                    ? tt("Branch diverged — resolve in terminal")
                     : !hasUpstream
-                      ? "No upstream configured"
+                      ? tt("No upstream configured")
                       : (scm.status?.behind ?? 0) === 0
-                        ? "Already up to date"
-                        : `Pull ${scm.status?.behind ?? 0} commits (fast-forward)`
+                        ? tt("Already up to date")
+                        : tt("Pull {count} commits (fast-forward)", { count: scm.status?.behind ?? 0 })
               }
               disabled={!canPull}
               onClick={handlePull}
@@ -987,7 +989,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
               )}
             </IconActionButton>
             <IconActionButton
-              label="Refresh source control"
+              label={tt("Refresh source control")}
               disabled={isRefreshing || !!scm.actionBusy}
               onClick={handleRefresh}
               side="bottom"
@@ -1035,7 +1037,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
               strokeWidth={1.85}
               className="shrink-0"
             />
-            <span className="flex-1 text-[12px] font-medium">Commit Graph</span>
+            <span className="flex-1 text-[12px] font-medium">{tt("Commit Graph")}</span>
             <HugeiconsIcon
               icon={ArrowRight01Icon}
               size={12}
@@ -1046,12 +1048,12 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
         ) : null}
 
         {panelState === "loading" ? (
-          <PanelCenter title="Loading repository" />
+          <PanelCenter title={tt("Loading repository")} />
         ) : null}
 
         {panelState === "no-repo" ? (
           <PanelCenter
-            title={sourceControl.actionsAllowed === false ? "Git actions unavailable" : "No repository"}
+            title={sourceControl.actionsAllowed === false ? tt("Git actions unavailable") : tt("No repository")}
             body={sourceControl.actionsAllowed === false
               ? (sourceControl.disabledReason ?? "Git actions are unavailable in this context.")
               : "The active workspace is not inside a Git repository."}
@@ -1060,11 +1062,11 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
 
         {panelState === "error" ? (
           <PanelCenter
-            title="Source control error"
+            title={tt("Source control error")}
             body={scm.statusError ?? "Unknown source control error"}
             action={
               <Button size="sm" onClick={() => void scm.refresh()}>
-                Retry
+                {tt("Retry")}
               </Button>
             }
           />
@@ -1086,7 +1088,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                   value={scm.commitMessage}
                   onChange={(event) => scm.setCommitMessage(event.target.value)}
                   onKeyDown={handleCommitShortcut}
-                  placeholder="Commit message"
+                  placeholder={tt("Commit message")}
                   rows={3}
                   className={cn(
                     "min-h-[72px] border-border resize-none rounded-lg bg-transparent px-3 pb-7 pt-2.5 text-[12.5px] leading-snug shadow-none placeholder:text-muted-foreground/65 focus-visible:ring-0 focus:border-0",
@@ -1094,10 +1096,10 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                 />
                 <div className="pointer-events-none absolute inset-x-3 bottom-1.5 flex items-center justify-between p-1 gap-2 text-[10px] tabular-nums text-muted-foreground/55">
                   {scm.commitMessage.length > 0 ? (
-                    <span>Ch: {scm.commitMessage.length}</span>
+                    <span>{tt("Ch:")} {scm.commitMessage.length}</span>
                   ) : (
                     <span className="flex gap-2 items-center">
-                      {commitShortcut} <p>to commit</p>
+                      {commitShortcut} <p>{tt("to commit")}</p>
                     </span>
                   )}
                 </div>
@@ -1106,7 +1108,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        aria-label={`${scm.generateCommitMessageHint} (${generateShortcut})`}
+                        aria-label={`${tt(scm.generateCommitMessageHint)} (${generateShortcut})`}
                         disabled={!scm.canGenerateCommitMessage}
                         onClick={() => void scm.generateCommitMessage()}
                         className={cn(
@@ -1133,7 +1135,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                         "text-[10.5px]",
                       )}
                     >
-                      {`${scm.generateCommitMessageHint} (${generateShortcut})`}
+                      {`${tt(scm.generateCommitMessageHint)} (${generateShortcut})`}
                     </TooltipContent>
                   </Tooltip>
                 </div>
@@ -1152,8 +1154,8 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                 />
                 <span className="truncate font-medium text-foreground/85">
                   {stagedCount === 0
-                    ? "Nothing staged"
-                    : `${stagedCount} ${stagedCount === 1 ? "file" : "files"} staged`}
+                    ? tt("Nothing staged")
+                    : tt(stagedCount === 1 ? "1 file staged" : "{count} files staged", { count: stagedCount })}
                 </span>
                 <span className="ml-auto shrink-0 truncate text-muted-foreground/65">
                   {pushStatusLabel}
@@ -1169,7 +1171,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                       disabled={!canCommit}
                       onClick={() => void scm.commit()}
                     >
-                      {scm.actionBusy === "commit" ? "Committing…" : "Commit"}
+                      {scm.actionBusy === "commit" ? tt("Committing…") : tt("Commit")}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent
@@ -1210,7 +1212,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                       }
                       onClick={() => void scm.push()}
                     >
-                      {scm.actionBusy === "push" ? "Pushing…" : "Push"}
+                      {scm.actionBusy === "push" ? tt("Pushing…") : tt("Push")}
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent
@@ -1250,7 +1252,7 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
                 ref={containerRef}
                 tabIndex={0}
                 role="listbox"
-                aria-label="Changed files"
+                aria-label={tt("Changed files")}
                 aria-activedescendant={
                   focusedRowKey ? `scm-row-${focusedRowKey}` : undefined
                 }
@@ -1327,21 +1329,21 @@ const SourceControlPanelContent = memo(function SourceControlPanelContent({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Discard changes?</AlertDialogTitle>
+            <AlertDialogTitle>{tt("Discard changes?")}</AlertDialogTitle>
             <AlertDialogDescription>
               {scm.pendingDiscard?.scope === "all"
-                ? `This will discard ${scm.pendingDiscard.label} and cannot be undone.`
+                ? tt(scm.pendingDiscard.count === 1 ? "Discard 1 unstaged file? This cannot be undone." : "Discard {count} unstaged files? This cannot be undone.", { count: scm.pendingDiscard.count })
                 : scm.pendingDiscard
-                  ? `Discard changes in "${scm.pendingDiscard.label}"? This cannot be undone.`
+                  ? tt('Discard changes in "{path}"? This cannot be undone.', { path: scm.pendingDiscard.label })
                   : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => scm.cancelPendingDiscard()}>
-              Cancel
+              {tt("Cancel")}
             </AlertDialogCancel>
             <AlertDialogAction onClick={() => void scm.confirmPendingDiscard()}>
-              Discard
+              {tt("Discard")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1373,6 +1375,7 @@ function PanelCenter({
 }
 
 function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
+  const { tt } = useI18n();
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 text-center">
       <div className="flex size-8 items-center justify-center rounded-full border border-border/55 text-muted-foreground">
@@ -1383,10 +1386,10 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
         />
       </div>
       <div className="text-[12px] font-medium text-foreground">
-        Working tree clean
+        {tt("Working tree clean")}
       </div>
       <div className="text-[10.5px] leading-snug text-muted-foreground">
-        on <span className="font-mono text-foreground/80">{repoLabel}</span>
+        {tt("Repository:")} <span className="font-mono text-foreground/80">{repoLabel}</span>
       </div>
     </div>
   );
@@ -1421,6 +1424,7 @@ const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
 });
 
 function DivergedBanner() {
+  const { tt } = useI18n();
   return (
     <div className="mx-2 mt-1 flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/[0.04] px-2 text-[10.5px] leading-none text-muted-foreground">
       <HugeiconsIcon
@@ -1431,9 +1435,9 @@ function DivergedBanner() {
       />
       <span className="min-w-0 flex-1 truncate">
         <span className="font-medium text-foreground/85">
-          Diverged from upstream
+          {tt("Diverged from upstream")}
         </span>
-        <span className="ml-1 opacity-75">— resolve in terminal</span>
+        <span className="ml-1 opacity-75">{tt("— resolve in terminal")}</span>
       </span>
     </div>
   );
@@ -1448,18 +1452,19 @@ function ListHeader({
 }: RowRendererProps & {
   row: Extract<RowDescriptor, { kind: "list-header" }>;
 }) {
+  const { tt } = useI18n();
   return (
     <div className="flex h-7 items-center gap-2 px-3">
       <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
-        Changes
+        {tt("Changes")}
       </span>
       <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
         {row.count}
       </span>
       <label className="ml-auto flex shrink-0 cursor-pointer select-none items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground hover:text-foreground">
-        <span>All</span>
+        <span>{tt("All")}</span>
         <Checkbox
-          aria-label="Stage all changes"
+          aria-label={tt("Stage all changes")}
           checked={checkboxValue(headerCheckState)}
           disabled={readOnly || actionBusy !== null}
           onCheckedChange={() => void onToggleAll()}
@@ -1485,7 +1490,7 @@ const EntryRow = memo(function EntryRow({
 }: RowRendererProps & {
   row: Extract<RowDescriptor, { kind: "entry" }>;
 }) {
-  const { t } = useI18n();
+  const { t, tt } = useI18n();
   const entry = row.entry;
   const isSelected = selectedPath === entry.path;
   const fileName = basename(entry.path);
@@ -1565,7 +1570,7 @@ const EntryRow = memo(function EntryRow({
           {showDiscard ? (
             <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 data-[focused=true]:opacity-100 data-[selected=true]:opacity-100">
               <IconActionButton
-                label={`Discard ${entry.path}`}
+                label={tt("Discard {path}", { path: entry.path })}
                 disabled={disabled}
                 side="top"
                 onClick={() => onDiscardFile(entry)}
@@ -1588,7 +1593,7 @@ const EntryRow = memo(function EntryRow({
               <Spinner className="size-3" />
             ) : (
               <Checkbox
-                aria-label={`Stage ${entry.path}`}
+                aria-label={tt("Stage {path}", { path: entry.path })}
                 checked={checkboxValue(entry.checkState)}
                 disabled={disabled}
                 onCheckedChange={() => void onToggleStageFile(entry)}
@@ -1718,6 +1723,7 @@ function CommitFeedback({
 }: {
   feedback: { tone: "error" | "success"; message: string } | null;
 }) {
+  const { tt } = useI18n();
   const [visibleFeedback, setVisibleFeedback] = useState(feedback);
   const [isVisible, setIsVisible] = useState(false);
 
@@ -1767,7 +1773,7 @@ function CommitFeedback({
           isError ? "text-destructive" : "text-muted-foreground",
         )}
       >
-        {visibleFeedback.message}
+        {tt(visibleFeedback.message)}
       </span>
     </div>
   );

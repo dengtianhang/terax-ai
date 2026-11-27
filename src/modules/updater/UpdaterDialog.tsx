@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -38,6 +39,7 @@ function formatBytes(n: number): string {
 }
 
 export function UpdaterDialog() {
+  const { tt } = useI18n();
   const { status, install, dismiss } = useUpdater();
   const [copied, setCopied] = useState(false);
   const [distro, setDistro] = useState<DistroKey>("arch");
@@ -88,23 +90,25 @@ export function UpdaterDialog() {
         <DialogHeader>
           <DialogTitle>
             {ready
-              ? "Update ready"
+              ? tt("Update ready")
               : downloading
-                ? "Downloading update…"
-                : manual
-                  ? `Terax v${manual.version} is available`
-                  : `Terax v${update?.version} is available`}
+                ? tt("Downloading update…")
+                : tt("Terax v{version} is available", {
+                    version: manual?.version ?? update?.version ?? "",
+                  })}
           </DialogTitle>
           <DialogDescription>
             {ready
-              ? "Restart Terax to finish installing."
+              ? tt("Restart Terax to finish installing.")
               : downloading
                 ? progress !== null
                   ? `${progress.toFixed(0)}% — ${formatBytes(status.downloaded)}`
                   : formatBytes(status.downloaded)
                 : manual
-                  ? `You're on v${manual.currentVersion}. Pick your distro and run the command, or grab the package from GitHub.`
-                  : update?.body || "A new version is ready to install."}
+                  ? tt("You're on v{version}. Pick your distro and run the command, or grab the package from GitHub.", {
+                      version: manual.currentVersion,
+                    })
+                  : update?.body || tt("A new version is ready to install.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -141,7 +145,7 @@ export function UpdaterDialog() {
                 className="h-7 px-2 text-[11px]"
                 onClick={() => void copyCommand()}
               >
-                {copied ? "Copied" : "Copy"}
+                {copied ? tt("Copied") : tt("Copy")}
               </Button>
             </div>
           </div>
@@ -151,23 +155,23 @@ export function UpdaterDialog() {
           {status.kind === "available" && (
             <>
               <Button variant="ghost" size="sm" onClick={dismiss}>
-                Later
+                {tt("Later")}
               </Button>
               <Button size="sm" onClick={() => void install()}>
-                Install &amp; restart
+                {tt("Install & restart")}
               </Button>
             </>
           )}
           {manual && (
             <>
               <Button variant="ghost" size="sm" onClick={dismiss}>
-                Later
+                {tt("Later")}
               </Button>
               <Button
                 size="sm"
                 onClick={() => void openUrl(manual.releaseUrl)}
               >
-                Download package
+                {tt("Download package")}
               </Button>
             </>
           )}

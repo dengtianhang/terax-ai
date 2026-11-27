@@ -110,5 +110,7 @@ describe("LSP binary detection", () => {
 
     releaseFirst?.(null);
     await expect(stuck).resolves.toBeNull();
+    await expect(detectBinary("rust-analyzer")).resolves.toBe("/late/path");
+    expect(core.invoke).toHaveBeenCalledTimes(2);
   });
 });

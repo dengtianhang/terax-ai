@@ -34,6 +34,7 @@ function diffStats(
 }
 
 export function PlanDiffReview() {
+  const { tt } = useI18n();
   const queue = usePlanStore((s) => s.queue);
   const removeOne = usePlanStore((s) => s.removeOne);
   const clear = usePlanStore((s) => s.clear);
@@ -60,10 +61,10 @@ export function PlanDiffReview() {
       <div className="flex items-center justify-between border-b border-border/40 px-3 py-2">
         <div className="flex flex-col">
           <span className="text-[13px] font-semibold tracking-tight">
-            Plan review
+            {tt("Plan review")}
           </span>
           <span className="text-[10.5px] text-muted-foreground">
-            {queue.length} pending change{queue.length === 1 ? "" : "s"}
+            {tt("{count} pending change{plural}", { count: queue.length, plural: queue.length === 1 ? "" : "s" })}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -76,7 +77,7 @@ export function PlanDiffReview() {
             disabled={busy}
           >
             <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
-            Discard all
+            {tt("Discard all")}
           </Button>
           <Button
             type="button"
@@ -86,7 +87,7 @@ export function PlanDiffReview() {
             disabled={busy}
           >
             <HugeiconsIcon icon={Tick02Icon} size={12} strokeWidth={2} />
-            Apply {queue.length}
+            {tt("Apply")} {queue.length}
           </Button>
         </div>
       </div>
@@ -162,12 +163,12 @@ function PlanRow({
               </span>
               <span className="text-destructive">−{stats.removed}</span>
               <span className="text-muted-foreground">
-                {item.kind === "multi_edit" ? "multi-edit" : item.kind}
+                {item.kind === "multi_edit" ? tt("multi-edit") : item.kind}
               </span>
             </div>
           ) : (
             <div className="mt-0.5 text-[10px] text-muted-foreground">
-              {item.description ?? "create directory"}
+              {item.description ?? tt("create directory")}
             </div>
           )}
         </div>
@@ -250,7 +251,7 @@ function UnifiedDiffPreview({
         ))}
         {rest > 0 ? (
           <div className="px-2 py-1 text-[10px] italic text-muted-foreground">
-            … {rest} more changes
+            … {tt("{count} more changes", { count: rest })}
           </div>
         ) : null}
       </div>

@@ -9,13 +9,19 @@ import {
   languageServerPlugin,
   renameSymbol,
 } from "codemirror-languageserver";
-import { lspSymbolNavigation } from "./definition";
+import { type LspNavigationResult, lspSymbolNavigation } from "./definition";
 import {
   type LocationItem,
   locationsPanel,
   openLocationsPanel,
 } from "./locationsPanel";
-import { fileUriToPath } from "./uri";
+import type { JavaClassSource } from "./navigator";
+import {
+  filePathKey,
+  fileUriPathKey,
+  fileUriToPath,
+  matchingDocumentUri,
+} from "./uri";
 
 export {
   languageServerWithTransport,
@@ -173,16 +179,52 @@ const hoverCodeHighlight = ViewPlugin.define((view) => {
   };
 });
 
+function javaClassTitle(uri: string): string | null {
+  if (!uri.startsWith("jdt://contents/")) return null;
+  try {
+    const parts = new URL(uri).pathname.split("/");
+    const name = decodeURIComponent(parts.pop() ?? "");
+    return /\.(java|class)$/.test(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 export function lspInteractions(opts: {
   client: TeraxLspClient;
   documentUri: string;
   rootPath: string;
   onExternal: (uri: string, line: number, column: number) => void;
+  onJavaSource?: (source: JavaClassSource) => void;
 }): Extension {
-  const navigate = (view: EditorView, item: LocationItem): void => {
-    if (item.uri !== opts.documentUri) {
+  const documentKey = fileUriPathKey(opts.documentUri);
+  const rootKey = filePathKey(opts.rootPath);
+  const navigate = async (
+    view: EditorView,
+    item: LocationItem,
+    isCurrent: () => boolean,
+  ): Promise<LspNavigationResult> => {
+    if (!isCurrent()) return "stale";
+    const title = opts.onJavaSource ? javaClassTitle(item.uri) : null;
+    if (title && opts.onJavaSource) {
+      try {
+        const content = await opts.client.javaClassContents(item.uri);
+        if (!isCurrent()) return "stale";
+        if (!content) return "source-unavailable";
+        opts.onJavaSource({
+          title,
+          content,
+          line: item.line,
+          character: item.character,
+        });
+        return "done";
+      } catch {
+        return isCurrent() ? "error" : "stale";
+      }
+    }
+    if (fileUriPathKey(item.uri) !== documentKey) {
       opts.onExternal(item.uri, item.line + 1, item.character + 1);
-      return;
+      return "done";
     }
     const target = offsetOf(view.state.doc, item);
     view.dispatch({
@@ -190,12 +232,14 @@ export function lspInteractions(opts: {
       effects: EditorView.scrollIntoView(target, { y: "center" }),
     });
     view.focus();
+    return "done";
   };
 
   const navigation = lspSymbolNavigation.of(
     async (view, lookup, pos, isCurrent) => {
       if (!isCurrent()) return "stale";
       const { client, documentUri } = opts;
+      if (client.indexingJavaProject) return "indexing";
       const definition = lookup === "definition";
       const capabilities = client.capabilities;
       const provider = definition
@@ -226,9 +270,10 @@ export function lspInteractions(opts: {
       const unique = new Map<string, LocationItem>();
       for (const loc of locations) {
         const path = fileUriToPath(loc.uri);
+        const classTitle = opts.onJavaSource ? javaClassTitle(loc.uri) : null;
         const pos = loc.range?.start;
         if (
-          !path ||
+          (!path && !classTitle) ||
           !pos ||
           !Number.isSafeInteger(pos.line) ||
           !Number.isSafeInteger(pos.character) ||
@@ -236,10 +281,12 @@ export function lspInteractions(opts: {
           pos.character < 0
         )
           continue;
-        const rel = path.startsWith(`${opts.rootPath}/`)
-          ? path.slice(opts.rootPath.length + 1)
-          : path;
-        unique.set(JSON.stringify([loc.uri, pos.line, pos.character]), {
+        const pathKey = path ? filePathKey(path) : loc.uri;
+        const rel =
+          path && pathKey.startsWith(`${rootKey}/`)
+            ? path.slice(opts.rootPath.length + 1)
+            : (path ?? classTitle);
+        unique.set(JSON.stringify([pathKey, pos.line, pos.character]), {
           uri: loc.uri,
           ...pos,
           label: `${rel}:${pos.line + 1}:${pos.character + 1}`,
@@ -253,8 +300,7 @@ export function lspInteractions(opts: {
       );
       if (items.length === 0) return "not-found";
       if (definition && items.length === 1) {
-        navigate(view, items[0]);
-        return "done";
+        return navigate(view, items[0], isCurrent);
       }
       openLocationsPanel(view, {
         title: translate(
@@ -263,7 +309,7 @@ export function lspInteractions(opts: {
         ),
         items,
         onPick: (item) => {
-          if (isCurrent()) navigate(view, item);
+          void navigate(view, item, isCurrent);
         },
       });
       return "done";
@@ -301,6 +347,51 @@ type RawRpc = {
 // shutdown/exit handshake; servers need all three for correct lifecycle.
 export class TeraxLspClient extends LanguageServerClient {
   static hostPid: number | null = null;
+  private javaProjectReady = false;
+
+  constructor(
+    options: ConstructorParameters<typeof LanguageServerClient>[0],
+    private readonly documents: ReadonlyMap<string, number>,
+    private readonly onJavaProjectReady?: () => void,
+  ) {
+    super(options);
+  }
+
+  get indexingJavaProject(): boolean {
+    return this.onJavaProjectReady !== undefined && !this.javaProjectReady;
+  }
+
+  protected override processNotification(
+    notification: Parameters<LanguageServerClient["processNotification"]>[0],
+  ): void {
+    const message = notification as {
+      method: string;
+      params?: { type?: string };
+    };
+    if (
+      this.indexingJavaProject &&
+      message.method === "language/status" &&
+      message.params?.type === "ServiceReady"
+    ) {
+      this.javaProjectReady = true;
+      this.onJavaProjectReady?.();
+    }
+    if (
+      notification.method === "textDocument/publishDiagnostics" &&
+      this.documents?.size
+    ) {
+      const uri = matchingDocumentUri(notification.params.uri, this.documents);
+      // CodeMirror compares URIs literally, while Pyright can encode the drive letter.
+      if (uri && uri !== notification.params.uri) {
+        super.processNotification({
+          ...notification,
+          params: { ...notification.params, uri },
+        });
+        return;
+      }
+    }
+    super.processNotification(notification);
+  }
 
   // The lib omits the publishDiagnostics capability and servers like
   // typescript-language-server push no diagnostics without it. processId
@@ -313,6 +404,12 @@ export class TeraxLspClient extends LanguageServerClient {
       publishDiagnostics: { relatedInformation: true },
       references: { dynamicRegistration: false },
     };
+    // The editor reads providers from initialize; it does not track dynamic registrations.
+    for (const capability of Object.values(params.capabilities.textDocument)) {
+      if ("dynamicRegistration" in capability) {
+        capability.dynamicRegistration = false;
+      }
+    }
     return params;
   }
 
@@ -326,6 +423,15 @@ export class TeraxLspClient extends LanguageServerClient {
       params,
       10_000,
     ) as Promise<LspLocation[] | null>;
+  }
+
+  async javaClassContents(uri: string): Promise<string | null> {
+    const content = await this.raw.request(
+      "java/classFileContents",
+      { uri },
+      10_000,
+    );
+    return typeof content === "string" && content.trim() ? content : null;
   }
 
   textDocumentDidClose(uri: string): void {

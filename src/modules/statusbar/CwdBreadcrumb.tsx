@@ -139,6 +139,7 @@ function BreadcrumbSegment({
   isHome: boolean;
   onClick: () => void;
 }) {
+  const { tt } = useI18n();
   return (
     <>
       <BreadcrumbItem>
@@ -155,7 +156,7 @@ function BreadcrumbSegment({
                   strokeWidth={1.75}
                 />
               ) : null}
-              {isHome ? "Home" : label}
+              {isHome ? tt("Home") : label}
             </Badge>
           </button>
         </BreadcrumbLink>
@@ -174,6 +175,7 @@ function CurrentSegmentDropdown({
   path: string;
   onCd: (p: string) => void;
 }) {
+  const { tt } = useI18n();
   const showHidden = usePreferencesStore((s) => s.showHidden);
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<string[] | null>(null);
@@ -209,7 +211,7 @@ function CurrentSegmentDropdown({
                 className="size-3"
                 strokeWidth={1.75}
               />
-              Home
+              {tt("Home")}
             </>
           ) : (
             label
@@ -224,11 +226,11 @@ function CurrentSegmentDropdown({
       <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
         {children === null ? (
           <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            Loading…
+            {tt("Loading…")}
           </div>
         ) : children.length === 0 ? (
           <div className="px-2 py-1.5 text-xs text-muted-foreground">
-            {error ?? "No subfolders"}
+            {error ?? tt("No subfolders")}
           </div>
         ) : (
           children.map((name) => (
@@ -288,7 +290,7 @@ function CollapsedSegments({
                   className="size-3.5 text-muted-foreground"
                   strokeWidth={1.75}
                 />
-                <span className="truncate">{s.isHome ? "Home" : s.label}</span>
+                <span className="truncate">{s.isHome ? tt("Home") : s.label}</span>
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

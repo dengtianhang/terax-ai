@@ -1,3 +1,4 @@
+import { useI18n } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AiDiffStatus } from "@/modules/tabs";
@@ -94,6 +95,7 @@ export function AiDiffPane({
   onAccept,
   onReject,
 }: Props) {
+  const { tt } = useI18n();
   const cmRef = useRef<ReactCodeMirrorRef>(null);
   const themeExt = useEditorThemeExt();
 
@@ -149,7 +151,7 @@ export function AiDiffPane({
           </Badge>
           {isNewFile ? (
             <span className="shrink-0 rounded-full border border-border/60 bg-accent/40 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-              New file
+              {tt("New file")}
             </span>
           ) : null}
           <span
@@ -176,7 +178,7 @@ export function AiDiffPane({
               className="h-7 gap-1.5"
             >
               <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2} />
-              Accept
+              {tt("Accept")}
             </Button>
             <Button
               size="sm"
@@ -185,7 +187,7 @@ export function AiDiffPane({
               className="h-7 gap-1.5"
             >
               <HugeiconsIcon icon={Cancel01Icon} size={13} strokeWidth={2} />
-              Reject
+              {tt("Reject")}
             </Button>
           </div>
         ) : null}

@@ -4,7 +4,10 @@ import {
   type Preferences,
 } from "@/modules/settings/store";
 import { SettingsApp } from "@/settings/SettingsApp";
+import { AboutSection } from "@/settings/sections/AboutSection";
+import { AgentsSection } from "@/settings/sections/AgentsSection";
 import { GeneralSection } from "@/settings/sections/GeneralSection";
+import { ShortcutsSection } from "@/settings/sections/ShortcutsSection";
 import { mountHook } from "@/test/nullHookHost";
 import {
   Children,
@@ -151,6 +154,28 @@ function chooseLocale(locale: Locale) {
 }
 
 beforeEach(() => vi.clearAllMocks());
+
+it.each([
+  ["en-US", "Check for updates", "Coder", "New snippet", "Open settings"],
+  ["zh-CN", "检查更新", "编程助手", "新建片段", "打开设置"],
+] as const)(
+  "renders localized About, Agents, and shortcut labels (%s)",
+  (locale, updateLabel, agentName, snippetLabel, shortcutLabel) => {
+    setPreferences(locale, true);
+    const about = renderToStaticMarkup(<AboutSection />);
+    const agents = renderToStaticMarkup(<AgentsSection />);
+    const shortcuts = renderToStaticMarkup(<ShortcutsSection />);
+    expect(about).toContain(updateLabel);
+    expect(about).toContain("app.crynta.terax");
+    expect(about).not.toContain("settings.aboutDescription");
+    expect(agents).toContain(agentName);
+    expect(agents).toContain(snippetLabel);
+    expect(agents).toContain("#handle");
+    expect(agents).not.toContain("settings.agentsDescription");
+    expect(shortcuts).toContain(shortcutLabel);
+    expect(shortcuts).not.toContain("settings.shortcutsDescription");
+  },
+);
 
 it("rendersLocaleOptionsAndGeneralLabels", () => {
   for (const [locale, general, appearance, language, gitRefresh] of [

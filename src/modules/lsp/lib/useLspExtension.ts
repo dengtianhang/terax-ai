@@ -1,7 +1,12 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Extension } from "@codemirror/state";
 import { useEffect, useState } from "react";
-import { serverForLanguage } from "./presets";
+import {
+  BASH_PRESET_ID,
+  JDTLS_PRESET_ID,
+  PYRIGHT_PRESET_ID,
+  serverForLanguage,
+} from "./presets";
 import { useLspRuntimeStore } from "./runtimeStore";
 import { acquireDocExtension, type LspDocHandle } from "./sessionManager";
 
@@ -9,6 +14,7 @@ export function useLspExtension(
   path: string,
   langId: string | null,
   ready: boolean,
+  projectRoot?: string | null,
 ): Extension | null {
   const [ext, setExt] = useState<Extension | null>(null);
   const customServers = usePreferencesStore((s) => s.lspCustomServers);
@@ -20,6 +26,12 @@ export function useLspExtension(
   );
 
   const presetId = preset?.id;
+  const selectedRoot =
+    presetId === JDTLS_PRESET_ID ||
+    presetId === PYRIGHT_PRESET_ID ||
+    presetId === BASH_PRESET_ID
+      ? projectRoot
+      : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies(generation): re-acquire after a server crash tears the session down
   // biome-ignore lint/correctness/useExhaustiveDependencies(presetId): swapping the enabled server for a language must rebind the doc
   useEffect(() => {
@@ -29,7 +41,7 @@ export function useLspExtension(
     }
     let cancelled = false;
     let handle: LspDocHandle | null = null;
-    acquireDocExtension(path, langId)
+    acquireDocExtension(path, langId, selectedRoot)
       .then((h) => {
         if (!h) return;
         if (cancelled) {
@@ -45,7 +57,7 @@ export function useLspExtension(
       handle?.release();
       setExt(null);
     };
-  }, [path, langId, ready, activation, generation, presetId]);
+  }, [path, langId, ready, activation, generation, presetId, selectedRoot]);
 
   return ext;
 }

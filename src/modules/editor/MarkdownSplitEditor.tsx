@@ -8,6 +8,7 @@ import { clampDiffSplitRatio, diffSplitRatioFromPointer, MAX_DIFF_SPLIT_RATIO, M
 
 type Props = {
   path: string;
+  projectRoot?: string | null;
   overrideLanguage?: string | null;
   split: boolean;
   rendered?: boolean;
@@ -19,6 +20,7 @@ type Props = {
 
 export function MarkdownSplitEditor({
   path,
+  projectRoot,
   overrideLanguage,
   split,
   rendered = false,
@@ -106,6 +108,7 @@ export function MarkdownSplitEditor({
         <EditorPane
           ref={attachEditor}
           path={path}
+          projectRoot={projectRoot}
           active={visible && !rendered}
           overrideLanguage={overrideLanguage}
           onDirtyChange={onDirtyChange}

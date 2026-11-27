@@ -1,3 +1,4 @@
+import { getCurrentText } from "@/lib/i18n";
 import { native } from "@/modules/ai/lib/native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -60,11 +61,11 @@ export function useRepositoryTargeting({
       try {
         const repo = await native.gitResolveRepo(path);
         if (!current()) return null;
-        if (!repo) toast.info("No Git repository contains this folder.");
+        if (!repo) toast.info(getCurrentText("No Git repository contains this folder."));
         return repo ? { repo, current } : null;
       } catch (error) {
         if (current()) {
-          toast.error("Could not resolve Git repository", {
+          toast.error(getCurrentText("Could not resolve Git repository"), {
             description: String(error),
           });
         }

@@ -6,6 +6,7 @@ type PaletteIcon = typeof TerminalIcon;
 export type PaletteItem = {
   id: string;
   title: string;
+  titleValues?: MessageValues;
   group: string;
   keywords?: string[];
   icon?: PaletteIcon;
@@ -17,3 +18,4 @@ export type PaletteItem = {
 };
 
 export type PaletteMode = "commands" | "history" | "content" | "help";
+import type { MessageValues } from "@/lib/i18n/messages";

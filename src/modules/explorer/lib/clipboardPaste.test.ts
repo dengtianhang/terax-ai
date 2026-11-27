@@ -139,7 +139,7 @@ describe("pasteClipboardFiles", () => {
     const opts = options();
     expect(await pasteClipboardFiles("/repo", opts)).toEqual(["/repo/a"]);
     expect(opts.refresh).toHaveBeenCalledOnce();
-    expect(toast.error).toHaveBeenCalledWith("Could not copy 1 item", {
+    expect(toast.error).toHaveBeenCalledWith("无法复制 1 个项目", {
       description: "C:/missing: not found",
     });
   });
@@ -156,12 +156,12 @@ describe("pasteClipboardFiles", () => {
     invoke.mockRejectedValueOnce("clipboard is busy");
     const opts = options();
     expect(await pasteClipboardFiles("/repo", opts)).toEqual([]);
-    expect(toast.error).toHaveBeenCalledWith("Paste failed: clipboard is busy");
+    expect(toast.error).toHaveBeenCalledWith("粘贴失败：clipboard is busy");
     expect(toast.message).not.toHaveBeenCalled();
     expect(opts.refresh).not.toHaveBeenCalled();
     invoke.mockResolvedValueOnce([]);
     await pasteClipboardFiles("/repo", opts);
-    expect(toast.message).toHaveBeenCalledWith("No files on the clipboard");
+    expect(toast.message).toHaveBeenCalledWith("剪贴板中没有文件");
   });
 });
 
